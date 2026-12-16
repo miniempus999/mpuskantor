@@ -1,0 +1,244 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'miniempus@gmail.com';
+    }
+
+    function isValidId(id, maxLen) {
+      return id is string && id.size() >= 1 && id.size() <= maxLen && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidSchool(data, docId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'namaSekolah', 'npsn', 'jenjang',
+          'workStart', 'workEnd', 'showTeachersAfterHours', 'studentCount',
+          'uniformTeacher', 'uniformPjok', 'kopBaris1', 'kopBaris2',
+          'alamat', 'kontak', 'kota', 'kepalaSekolah', 'nipKepalaSekolah',
+          'tahunAjaran', 'semesterDefault', 'tanggalPenetapan', 'logoPreset',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'namaSekolah', 'npsn', 'jenjang',
+          'workStart', 'workEnd', 'showTeachersAfterHours', 'studentCount',
+          'uniformTeacher', 'uniformPjok', 'googleDriveFolderUrl',
+          'logoDinasUrl', 'logoTutWuriUrl', 'logoSekolahUrl',
+          'kopBaris1', 'kopBaris2', 'alamat', 'kontak', 'kota',
+          'kepalaSekolah', 'nipKepalaSekolah', 'tahunAjaran', 'semesterDefault',
+          'tanggalPenetapan', 'logoPreset', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id, 60)
+        && data.id == docId
+        && isValidId(data.ownerId, 128)
+        && data.namaSekolah is string && data.namaSekolah.size() >= 1 && data.namaSekolah.size() <= 140
+        && data.npsn is string && data.npsn.size() <= 40
+        && data.jenjang in ['SD', 'SMP', 'SMA', 'SMK']
+        && data.workStart is string && data.workStart.size() <= 10
+        && data.workEnd is string && data.workEnd.size() <= 10
+        && data.showTeachersAfterHours is bool
+        && data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 60
+        && data.uniformTeacher in ['auto', 'khaki', 'korpri', 'pgri']
+        && data.uniformPjok in ['pjok', 'khaki', 'korpri', 'pgri']
+        && isValidOptionalString(data, 'googleDriveFolderUrl', 500)
+        && isValidOptionalString(data, 'logoDinasUrl', 260000)
+        && isValidOptionalString(data, 'logoTutWuriUrl', 260000)
+        && isValidOptionalString(data, 'logoSekolahUrl', 260000)
+        && data.kopBaris1 is string && data.kopBaris1.size() <= 140
+        && data.kopBaris2 is string && data.kopBaris2.size() <= 140
+        && data.alamat is string && data.alamat.size() <= 260
+        && data.kontak is string && data.kontak.size() <= 200
+        && data.kota is string && data.kota.size() <= 80
+        && data.kepalaSekolah is string && data.kepalaSekolah.size() <= 140
+        && data.nipKepalaSekolah is string && data.nipKepalaSekolah.size() <= 60
+        && data.tahunAjaran is string && data.tahunAjaran.size() <= 40
+        && data.semesterDefault in ['Ganjil (1)', 'Genap (2)']
+        && data.tanggalPenetapan is string && data.tanggalPenetapan.size() <= 80
+        && data.logoPreset in ['tutwuri', 'buku', 'gedung', 'custom']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'activeSchoolId', 'campusItems', 'teachers', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'activeSchoolId', 'campusItems', 'teachers', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId, 128)
+        && isValidId(data.activeSchoolId, 60)
+        && data.campusItems is list
+        && data.campusItems.size() <= 150
+        && (data.campusItems.size() == 0 || data.campusItems[0] is map)
+        && data.teachers is list
+        && data.teachers.size() <= 100
+        && (data.teachers.size() == 0 || data.teachers[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, docId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'teacherId', 'title', 'subject', 'phase',
+          'gradeLevel', 'semester', 'topic', 'alokasiWaktu', 'modelPembelajaran',
+          'selectedComponents', 'extraInstructions', 'status', 'generatedSections',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'teacherId', 'title', 'subject', 'phase',
+          'gradeLevel', 'semester', 'topic', 'alokasiWaktu', 'modelPembelajaran',
+          'selectedComponents', 'extraInstructions', 'status', 'generatedSections',
+          'reviewNote', 'reviewedBy', 'reviewedAt', 'clientCreatedAt', 'clientUpdatedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id, 80)
+        && data.id == docId
+        && isValidId(data.ownerId, 128)
+        && isValidId(data.teacherId, 60)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subject is string && data.subject.size() <= 100
+        && data.phase is string && data.phase.size() <= 30
+        && data.gradeLevel is string && data.gradeLevel.size() <= 50
+        && data.semester is string && data.semester.size() <= 30
+        && data.topic is string && data.topic.size() <= 200
+        && data.alokasiWaktu is string && data.alokasiWaktu.size() <= 80
+        && data.modelPembelajaran is string && data.modelPembelajaran.size() <= 100
+        && data.selectedComponents is list
+        && data.selectedComponents.size() >= 1
+        && data.selectedComponents.size() <= 9
+        && data.selectedComponents[0] is string
+        && data.extraInstructions is string && data.extraInstructions.size() <= 2000
+        && data.status in ['queued', 'active', 'review', 'done', 'error']
+        && data.generatedSections is map
+        && data.generatedSections.keys().hasOnly([
+          'cp', 'tp', 'atp', 'prota', 'promes',
+          'modul_ajar', 'bahan_ajar', 'lkpd', 'asesmen'
+        ])
+        && isValidOptionalString(data, 'reviewNote', 2000)
+        && isValidOptionalString(data, 'reviewedBy', 100)
+        && isValidOptionalString(data, 'reviewedAt', 60)
+        && isValidOptionalString(data, 'clientCreatedAt', 60)
+        && isValidOptionalString(data, 'clientUpdatedAt', 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: schools ---
+    match /schools/{schoolId} {
+      allow get: if isVerified() && isValidId(schoolId, 60) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(schoolId, 60)
+        && isValidSchool(incoming(), schoolId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(schoolId, 60)
+        && isValidSchool(incoming(), schoolId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'namaSekolah', 'npsn', 'jenjang', 'workStart', 'workEnd',
+            'showTeachersAfterHours', 'studentCount', 'uniformTeacher', 'uniformPjok',
+            'googleDriveFolderUrl', 'logoDinasUrl', 'logoTutWuriUrl', 'logoSekolahUrl',
+            'kopBaris1', 'kopBaris2', 'alamat', 'kontak', 'kota',
+            'kepalaSekolah', 'nipKepalaSekolah', 'tahunAjaran', 'semesterDefault',
+            'tanggalPenetapan', 'logoPreset', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified() && isValidId(schoolId, 60) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: campusWorkspaces ---
+    match /campusWorkspaces/{workspaceId} {
+      allow get: if isVerified() && isValidId(workspaceId, 128) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(workspaceId, 128)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(workspaceId, 128)
+        && isValidWorkspace(incoming())
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeSchoolId', 'campusItems', 'teachers', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified() && isValidId(workspaceId, 128) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: tasks ---
+    match /tasks/{taskId} {
+      allow get: if isVerified() && isValidId(taskId, 80) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(taskId, 80)
+        && isValidTask(incoming(), taskId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(taskId, 80)
+        && isValidTask(incoming(), taskId)
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status != 'done' || isAdmin())
+        && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'teacherId', 'title', 'subject', 'phase', 'gradeLevel', 'semester',
+              'topic', 'alokasiWaktu', 'modelPembelajaran', 'selectedComponents',
+              'extraInstructions', 'status', 'generatedSections',
+              'reviewNote', 'reviewedBy', 'reviewedAt', 'clientUpdatedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(taskId, 80) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

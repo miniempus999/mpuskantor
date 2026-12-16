@@ -1,0 +1,337 @@
+{
+  "entities": {
+    "SchoolRecord": {
+      "title": "SchoolRecord",
+      "description": "Data instansi sekolah, pengaturan jam operasional, seragam, kop surat, dan logo sekolah.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaSekolah": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "npsn": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "jenjang": {
+          "type": "string",
+          "enum": ["SD", "SMP", "SMA", "SMK"]
+        },
+        "workStart": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "workEnd": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "showTeachersAfterHours": {
+          "type": "boolean"
+        },
+        "studentCount": {
+          "type": "number"
+        },
+        "uniformTeacher": {
+          "type": "string",
+          "enum": ["auto", "khaki", "korpri", "pgri"]
+        },
+        "uniformPjok": {
+          "type": "string",
+          "enum": ["pjok", "khaki", "korpri", "pgri"]
+        },
+        "googleDriveFolderUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "logoDinasUrl": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "logoTutWuriUrl": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "logoSekolahUrl": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "kopBaris1": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "kopBaris2": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "alamat": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "kontak": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "kota": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "kepalaSekolah": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "nipKepalaSekolah": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tahunAjaran": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "semesterDefault": {
+          "type": "string",
+          "enum": ["Ganjil (1)", "Genap (2)"]
+        },
+        "tanggalPenetapan": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "logoPreset": {
+          "type": "string",
+          "enum": ["tutwuri", "buku", "gedung", "custom"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "namaSekolah",
+        "npsn",
+        "jenjang",
+        "workStart",
+        "workEnd",
+        "showTeachersAfterHours",
+        "studentCount",
+        "uniformTeacher",
+        "uniformPjok",
+        "kopBaris1",
+        "kopBaris2",
+        "alamat",
+        "kontak",
+        "kota",
+        "kepalaSekolah",
+        "nipKepalaSekolah",
+        "tahunAjaran",
+        "semesterDefault",
+        "tanggalPenetapan",
+        "logoPreset",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CampusWorkspace": {
+      "title": "CampusWorkspace",
+      "description": "Tata letak bangunan 3D sekolah, daftar profil guru, dan jadwal mingguan guru.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeSchoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campusItems": {
+          "type": "array",
+          "description": "Daftar objek bangunan dan taman kampus (maks 150 item)"
+        },
+        "teachers": {
+          "type": "array",
+          "description": "Daftar profil guru dan jadwal mingguan (maks 100 guru)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "activeSchoolId",
+        "campusItems",
+        "teachers",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherTaskRecord": {
+      "title": "TeacherTaskRecord",
+      "description": "Dokumen perangkat ajar Kurikulum Merdeka milik guru beserta isi bagian Markdown dan catatan review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "phase": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "gradeLevel": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "alokasiWaktu": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "modelPembelajaran": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "selectedComponents": {
+          "type": "array",
+          "description": "Komponen perangkat ajar terpilih (1..9 komponen)"
+        },
+        "extraInstructions": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "active", "review", "done", "error"]
+        },
+        "generatedSections": {
+          "type": "object"
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "teacherId",
+        "title",
+        "subject",
+        "phase",
+        "gradeLevel",
+        "semester",
+        "topic",
+        "alokasiWaktu",
+        "modelPembelajaran",
+        "selectedComponents",
+        "extraInstructions",
+        "status",
+        "generatedSections",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/schools/{schoolId}": {
+      "schema": {
+        "$ref": "#/entities/SchoolRecord"
+      },
+      "description": "Menyimpan konfigurasi sekolah, kop surat, dan logo per instansi sekolah milik pengguna terautentikasi."
+    },
+    "/campusWorkspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/CampusWorkspace"
+      },
+      "description": "Menyimpan tata letak bangunan kampus 3D, daftar guru, dan jadwal mingguan milik pengguna terautentikasi."
+    },
+    "/tasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/TeacherTaskRecord"
+      },
+      "description": "Menyimpan masing-masing perangkat ajar Kurikulum Merdeka milik pengguna terautentikasi."
+    }
+  }
+}

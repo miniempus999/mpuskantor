@@ -1,0 +1,262 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Archivo", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: #ebe5d8;
+    color: #1e2230;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  select,
+  input,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+/* Official document prose formatting inside the Modul Ajar / Perangkat Ajar preview */
+.doc-prose h1 {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #1e2230;
+  margin: 1.25rem 0 0.5rem;
+}
+
+.doc-prose h2 {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #1e2230;
+  margin: 1.1rem 0 0.4rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid #d6d0c4;
+}
+
+.doc-prose h3 {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #2c3346;
+  margin: 0.85rem 0 0.3rem;
+}
+
+.doc-prose p {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  margin: 0.4rem 0;
+  color: #252936;
+}
+
+.doc-prose ul,
+.doc-prose ol {
+  font-size: 0.9rem;
+  line-height: 1.6;
+  margin: 0.4rem 0 0.65rem;
+  padding-left: 1.35rem;
+}
+
+.doc-prose li {
+  margin: 0.22rem 0;
+}
+
+.doc-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0 1rem;
+  font-size: 0.84rem;
+}
+
+.doc-prose th,
+.doc-prose td {
+  border: 1px solid #b8b2a6;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.doc-prose th {
+  background-color: #f3efe6;
+  font-weight: 700;
+  color: #1e2230;
+}
+
+.doc-prose blockquote {
+  margin: 0.65rem 0;
+  padding: 0.5rem 0.85rem;
+  background-color: #f7f4ec;
+  border: 1px solid #dfd8ca;
+  border-radius: 6px;
+  font-size: 0.88rem;
+}
+
+.doc-prose {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.doc-promes-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.doc-promes-wrap .doc-prose table {
+  font-size: 0.72rem;
+  table-layout: auto;
+}
+
+.doc-promes-wrap .doc-prose th,
+.doc-promes-wrap .doc-prose td {
+  padding: 0.28rem 0.32rem;
+  word-break: break-word;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 15mm;
+  }
+
+  @page landscapeA4 {
+    size: A4 landscape;
+    margin: 11mm 12mm;
+  }
+
+  *,
+  *::before,
+  *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body,
+  html,
+  #root {
+    background: #ffffff !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .print-only-sheet {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .kop-header-wrap {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .kop-header-row {
+    display: flex !important;
+    align-items: center !important;
+    gap: 14px !important;
+  }
+
+  .kop-logo-slot {
+    display: block !important;
+    width: 60px !important;
+    height: 60px !important;
+    min-width: 60px !important;
+    min-height: 60px !important;
+    flex-shrink: 0 !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  .kop-logo-slot img,
+  .kop-logo-slot svg,
+  .kop-logo-img {
+    display: block !important;
+    width: 60px !important;
+    height: 60px !important;
+    max-width: 60px !important;
+    max-height: 60px !important;
+    object-fit: contain !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  .kop-meta-scroll {
+    overflow: visible !important;
+  }
+
+  .print-landscape-section {
+    page: landscapeA4;
+    break-before: page;
+    overflow: visible !important;
+  }
+
+  .print-landscape-only {
+    page: landscapeA4;
+  }
+
+  .doc-promes-wrap .doc-prose table {
+    font-size: 7.5pt !important;
+    width: 100% !important;
+    table-layout: fixed !important;
+  }
+
+  .doc-promes-wrap .doc-prose th,
+  .doc-promes-wrap .doc-prose td {
+    padding: 2.5pt 2pt !important;
+  }
+
+  .doc-prose {
+    overflow: visible !important;
+  }
+
+  .doc-prose thead {
+    display: table-header-group;
+  }
+
+  .doc-prose tr {
+    break-inside: avoid;
+  }
+}

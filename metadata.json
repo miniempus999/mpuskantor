@@ -1,0 +1,6 @@
+{
+  "name": "Ruang Guru AI · Sekolah 3D",
+  "description": "Kantor guru virtual 3D interaktif dengan denah sekolah yang dapat diedit, penugasan masing-masing guru, serta generator perangkat ajar Kurikulum Merdeka lengkap tersinkron kop surat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
