@@ -36,6 +36,10 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
+    function isOwnerPrefixedId(docId) {
+      return docId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidSchool(data, docId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'namaSekolah', 'npsn', 'jenjang',
@@ -46,16 +50,18 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'namaSekolah', 'npsn', 'jenjang',
+          'id', 'schoolId', 'ownerId', 'namaSekolah', 'npsn', 'jenjang',
           'workStart', 'workEnd', 'showTeachersAfterHours', 'studentCount',
-          'uniformTeacher', 'uniformPjok', 'googleDriveFolderUrl',
+          'uniformTeacher', 'uniformPjok', 'googleDriveFolderUrl', 'googleDriveEmail',
           'logoDinasUrl', 'logoTutWuriUrl', 'logoSekolahUrl',
-          'kopBaris1', 'kopBaris2', 'alamat', 'kontak', 'kota',
+          'kopBaris1', 'kopBaris2', 'alamat', 'kecamatan', 'kabupaten',
+          'lat', 'lng', 'placeId', 'dioramaSlotId', 'kontak', 'kota',
           'kepalaSekolah', 'nipKepalaSekolah', 'tahunAjaran', 'semesterDefault',
           'tanggalPenetapan', 'logoPreset', 'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id, 60)
+        && isValidId(data.id, 128)
         && data.id == docId
+        && (!('schoolId' in data) || isValidId(data.schoolId, 60))
         && isValidId(data.ownerId, 128)
         && data.namaSekolah is string && data.namaSekolah.size() >= 1 && data.namaSekolah.size() <= 140
         && data.npsn is string && data.npsn.size() <= 40
@@ -67,12 +73,19 @@ service cloud.firestore {
         && data.uniformTeacher in ['auto', 'khaki', 'korpri', 'pgri']
         && data.uniformPjok in ['pjok', 'khaki', 'korpri', 'pgri']
         && isValidOptionalString(data, 'googleDriveFolderUrl', 500)
+        && isValidOptionalString(data, 'googleDriveEmail', 120)
         && isValidOptionalString(data, 'logoDinasUrl', 260000)
         && isValidOptionalString(data, 'logoTutWuriUrl', 260000)
         && isValidOptionalString(data, 'logoSekolahUrl', 260000)
         && data.kopBaris1 is string && data.kopBaris1.size() <= 140
         && data.kopBaris2 is string && data.kopBaris2.size() <= 140
         && data.alamat is string && data.alamat.size() <= 260
+        && isValidOptionalString(data, 'kecamatan', 100)
+        && isValidOptionalString(data, 'kabupaten', 100)
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && isValidOptionalString(data, 'placeId', 160)
+        && (!('dioramaSlotId' in data) || isValidId(data.dioramaSlotId, 60))
         && data.kontak is string && data.kontak.size() <= 200
         && data.kota is string && data.kota.size() <= 80
         && data.kepalaSekolah is string && data.kepalaSekolah.size() <= 140
@@ -112,14 +125,15 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'teacherId', 'title', 'subject', 'phase',
+          'id', 'taskId', 'ownerId', 'teacherId', 'title', 'subject', 'phase',
           'gradeLevel', 'semester', 'topic', 'alokasiWaktu', 'modelPembelajaran',
           'selectedComponents', 'extraInstructions', 'status', 'generatedSections',
           'reviewNote', 'reviewedBy', 'reviewedAt', 'clientCreatedAt', 'clientUpdatedAt',
           'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id, 80)
+        && isValidId(data.id, 128)
         && data.id == docId
+        && (!('taskId' in data) || isValidId(data.taskId, 80))
         && isValidId(data.ownerId, 128)
         && isValidId(data.teacherId, 60)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -152,16 +166,19 @@ service cloud.firestore {
 
     // --- Collection: schools ---
     match /schools/{schoolId} {
-      allow get: if isVerified() && isValidId(schoolId, 60) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isVerified() && isValidId(schoolId, 128) && (
+        isOwnerPrefixedId(schoolId) ||
+        (resource != null && (('ownerId' in existing() && existing().ownerId == request.auth.uid) || isAdmin()))
+      );
       allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerified()
-        && isValidId(schoolId, 60)
+        && isValidId(schoolId, 128)
         && isValidSchool(incoming(), schoolId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
-        && isValidId(schoolId, 60)
+        && isValidId(schoolId, 128)
         && isValidSchool(incoming(), schoolId)
         && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
@@ -171,20 +188,28 @@ service cloud.firestore {
         && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'namaSekolah', 'npsn', 'jenjang', 'workStart', 'workEnd',
+            'schoolId', 'namaSekolah', 'npsn', 'jenjang', 'workStart', 'workEnd',
             'showTeachersAfterHours', 'studentCount', 'uniformTeacher', 'uniformPjok',
-            'googleDriveFolderUrl', 'logoDinasUrl', 'logoTutWuriUrl', 'logoSekolahUrl',
-            'kopBaris1', 'kopBaris2', 'alamat', 'kontak', 'kota',
+            'googleDriveFolderUrl', 'googleDriveEmail', 'logoDinasUrl', 'logoTutWuriUrl',
+            'logoSekolahUrl', 'kopBaris1', 'kopBaris2', 'alamat', 'kecamatan', 'kabupaten',
+            'lat', 'lng', 'placeId', 'dioramaSlotId', 'kontak', 'kota',
             'kepalaSekolah', 'nipKepalaSekolah', 'tahunAjaran', 'semesterDefault',
             'tanggalPenetapan', 'logoPreset', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(schoolId, 60) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerified() && isValidId(schoolId, 128) && (
+        isOwnerPrefixedId(schoolId) ||
+        ('ownerId' in existing() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
     }
 
     // --- Collection: campusWorkspaces ---
     match /campusWorkspaces/{workspaceId} {
-      allow get: if isVerified() && isValidId(workspaceId, 128) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isVerified() && isValidId(workspaceId, 128) && (
+        workspaceId == request.auth.uid ||
+        (resource != null && (('ownerId' in existing() && existing().ownerId == request.auth.uid) || isAdmin()))
+      );
       allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerified()
         && isValidId(workspaceId, 128)
@@ -205,21 +230,28 @@ service cloud.firestore {
             'activeSchoolId', 'campusItems', 'teachers', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(workspaceId, 128) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerified() && isValidId(workspaceId, 128) && (
+        workspaceId == request.auth.uid ||
+        ('ownerId' in existing() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
     }
 
     // --- Collection: tasks ---
     match /tasks/{taskId} {
-      allow get: if isVerified() && isValidId(taskId, 80) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isVerified() && isValidId(taskId, 128) && (
+        isOwnerPrefixedId(taskId) ||
+        (resource != null && (('ownerId' in existing() && existing().ownerId == request.auth.uid) || isAdmin()))
+      );
       allow list: if isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isVerified()
-        && isValidId(taskId, 80)
+        && isValidId(taskId, 128)
         && isValidTask(incoming(), taskId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
-        && isValidId(taskId, 80)
+        && isValidId(taskId, 128)
         && isValidTask(incoming(), taskId)
         && (existing().ownerId == request.auth.uid || isAdmin())
         && incoming().ownerId == existing().ownerId
@@ -231,14 +263,18 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'teacherId', 'title', 'subject', 'phase', 'gradeLevel', 'semester',
+              'taskId', 'teacherId', 'title', 'subject', 'phase', 'gradeLevel', 'semester',
               'topic', 'alokasiWaktu', 'modelPembelajaran', 'selectedComponents',
               'extraInstructions', 'status', 'generatedSections',
               'reviewNote', 'reviewedBy', 'reviewedAt', 'clientUpdatedAt', 'updatedAt'
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(taskId, 80) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerified() && isValidId(taskId, 128) && (
+        isOwnerPrefixedId(taskId) ||
+        ('ownerId' in existing() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
     }
   }
 }

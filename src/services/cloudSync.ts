@@ -11,13 +11,13 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   auth,
   db,
   FIREBASE_CONSOLE_UPGRADE_URL,
-  googleProvider,
+  googleWorkspaceSignIn,
   handleFirestoreError,
+  logoutGoogleWorkspace,
   OperationType,
 } from '../firebase';
 import { DEFAULT_SCHOOL_IDENTITY } from '../data/defaultSchool';
@@ -82,20 +82,33 @@ export function isQuotaExceededError(err: unknown): { isQuota: boolean; upgradeU
 }
 
 export async function signInCloudGoogle() {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+  const { user } = await googleWorkspaceSignIn();
+  return user;
 }
 
 export async function signOutCloudGoogle() {
-  await signOut(auth);
+  await logoutGoogleWorkspace();
+}
+
+function getScopedSchoolDocId(uid: string, schoolId: string): string {
+  const safeUid = sanitizeCloudId(uid, 'owner', 64);
+  const rawId = sanitizeCloudId(schoolId, 'school-1', 60);
+  return `${safeUid}__${rawId}`;
+}
+
+function getScopedTaskDocId(uid: string, taskId: string): string {
+  const safeUid = sanitizeCloudId(uid, 'owner', 64);
+  const rawId = sanitizeCloudId(taskId, 'task-1', 60);
+  return `${safeUid}__${rawId}`;
 }
 
 function buildSchoolFields(
   school: SchoolInstance,
   identity: SchoolIdentity,
   ownerId: string,
+  docId: string,
 ) {
-  const id = sanitizeCloudId(school.id, 'school-1', 60);
+  const schoolId = sanitizeCloudId(school.id, 'school-1', 60);
   const logoDinasUrl = safeLogoForCloud(school.logoDinasUrl || identity.logoDinasUrl);
   const logoTutWuriUrl = safeLogoForCloud(school.logoTutWuriUrl || identity.logoTutWuriUrl);
   const logoSekolahUrl = safeLogoForCloud(
@@ -109,8 +122,15 @@ function buildSchoolFields(
       ? (school.googleDriveFolderUrl ?? identity.googleDriveFolderUrl)!.trim().slice(0, 500)
       : undefined;
 
+  const driveEmail =
+    typeof school.googleDriveEmail === 'string' &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(school.googleDriveEmail.trim())
+      ? school.googleDriveEmail.trim().slice(0, 120)
+      : undefined;
+
   return {
-    id,
+    id: docId,
+    schoolId,
     ownerId: sanitizeCloudId(ownerId, 'owner', 128),
     namaSekolah: clampStr(school.namaSekolah || identity.namaSekolah, 140, 'Sekolah') || 'Sekolah',
     npsn: clampStr(school.npsn || identity.npsn, 40),
@@ -135,12 +155,32 @@ function buildSchoolFields(
         ? school.uniformPjok
         : 'pjok',
     ...(driveUrl ? { googleDriveFolderUrl: driveUrl } : {}),
+    ...(driveEmail ? { googleDriveEmail: driveEmail } : {}),
+    ...(typeof school.kecamatan === 'string' && school.kecamatan.trim()
+      ? { kecamatan: clampStr(school.kecamatan.trim(), 100) }
+      : {}),
+    ...(typeof school.kabupaten === 'string' && school.kabupaten.trim()
+      ? { kabupaten: clampStr(school.kabupaten.trim(), 100) }
+      : {}),
+    ...(typeof school.lat === 'number' && Number.isFinite(school.lat) && school.lat >= -90 && school.lat <= 90
+      ? { lat: school.lat }
+      : {}),
+    ...(typeof school.lng === 'number' && Number.isFinite(school.lng) && school.lng >= -180 && school.lng <= 180
+      ? { lng: school.lng }
+      : {}),
+    ...(typeof school.placeId === 'string' && school.placeId.trim()
+      ? { placeId: clampStr(school.placeId.trim(), 160) }
+      : {}),
+    ...(typeof school.dioramaSlotId === 'string' &&
+    /^[a-zA-Z0-9_\-]{1,60}$/.test(school.dioramaSlotId.trim())
+      ? { dioramaSlotId: school.dioramaSlotId.trim() }
+      : {}),
     ...(logoDinasUrl ? { logoDinasUrl } : {}),
     ...(logoTutWuriUrl ? { logoTutWuriUrl } : {}),
     ...(logoSekolahUrl ? { logoSekolahUrl } : {}),
     kopBaris1: clampStr(identity.kopBaris1, 140),
     kopBaris2: clampStr(identity.kopBaris2, 140),
-    alamat: clampStr(identity.alamat, 260),
+    alamat: clampStr(school.alamat || identity.alamat, 260),
     kontak: clampStr(identity.kontak, 200),
     kota: clampStr(identity.kota, 80),
     kepalaSekolah: clampStr(identity.kepalaSekolah, 140),
@@ -160,8 +200,8 @@ function buildSchoolFields(
   };
 }
 
-function buildTaskFields(task: TeacherTask, ownerId: string) {
-  const id = sanitizeCloudId(task.id, 'task-1', 80);
+function buildTaskFields(task: TeacherTask, ownerId: string, docId: string) {
+  const taskId = sanitizeCloudId(task.id, 'task-1', 80);
   const teacherId = sanitizeCloudId(task.teacherId, 'guru-1', 60);
   const selected = (task.selectedComponents || []).filter((c) => VALID_DOC_IDS.has(c)).slice(0, 9);
   const safeSelected = selected.length > 0 ? selected : (['modul_ajar'] as DocComponentId[]);
@@ -175,7 +215,8 @@ function buildTaskFields(task: TeacherTask, ownerId: string) {
   }
 
   return {
-    id,
+    id: docId,
+    taskId,
     ownerId: sanitizeCloudId(ownerId, 'owner', 128),
     teacherId,
     title: clampStr(task.title, 160, 'Perangkat Ajar') || 'Perangkat Ajar',
@@ -210,14 +251,67 @@ export async function saveCloudSchoolDoc(
   school: SchoolInstance,
   identity: SchoolIdentity,
 ): Promise<void> {
-  const docId = sanitizeCloudId(school.id, 'school-1', 60);
+  const docId = getScopedSchoolDocId(uid, school.id);
   const path = `schools/${docId}`;
   const ref = doc(db, 'schools', docId);
-  const fields = buildSchoolFields(school, identity, uid);
+  const fields = buildSchoolFields(school, identity, uid, docId);
+
+  const allowedSchoolKeys = new Set([
+    'id',
+    'schoolId',
+    'ownerId',
+    'namaSekolah',
+    'npsn',
+    'jenjang',
+    'workStart',
+    'workEnd',
+    'showTeachersAfterHours',
+    'studentCount',
+    'uniformTeacher',
+    'uniformPjok',
+    'googleDriveFolderUrl',
+    'googleDriveEmail',
+    'logoDinasUrl',
+    'logoTutWuriUrl',
+    'logoSekolahUrl',
+    'kopBaris1',
+    'kopBaris2',
+    'alamat',
+    'kecamatan',
+    'kabupaten',
+    'lat',
+    'lng',
+    'placeId',
+    'dioramaSlotId',
+    'kontak',
+    'kota',
+    'kepalaSekolah',
+    'nipKepalaSekolah',
+    'tahunAjaran',
+    'semesterDefault',
+    'tanggalPenetapan',
+    'logoPreset',
+    'createdAt',
+    'updatedAt',
+  ]);
 
   try {
     const snap = await getDoc(ref);
+    const snapData = snap.exists() ? snap.data() : null;
+    const hasUnexpectedKey = snapData
+      ? Object.keys(snapData).some((k) => !allowedSchoolKeys.has(k))
+      : false;
+    const needsRecreate =
+      !snap.exists() || snapData?.ownerId !== uid || !snapData?.createdAt || hasUnexpectedKey;
+
     if (!snap.exists()) {
+      await setDoc(ref, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (needsRecreate) {
+      await deleteDoc(ref);
       await setDoc(ref, {
         ...fields,
         createdAt: serverTimestamp(),
@@ -256,15 +350,30 @@ export async function saveCloudWorkspaceDoc(
     depth: c.depth,
     showLabel: Boolean(c.showLabel),
     ...(c.accentColor ? { accentColor: c.accentColor.slice(0, 20) } : {}),
+    ...(typeof c.lat === 'number' && Number.isFinite(c.lat) ? { lat: c.lat } : {}),
+    ...(typeof c.lng === 'number' && Number.isFinite(c.lng) ? { lng: c.lng } : {}),
   }));
 
-  const safeTeachers = teachers.slice(0, 100).map((t) => ({
-    ...t,
-    name: t.name.slice(0, 120),
-    initials: t.initials.slice(0, 4),
-    nip: t.nip.slice(0, 50),
-    schedules: (t.schedules || []).slice(0, 24),
-  }));
+  const safeTeachers = teachers.slice(0, 100).map((t) => {
+    const base: Record<string, unknown> = {
+      ...t,
+      name: t.name.slice(0, 120),
+      initials: t.initials.slice(0, 4),
+      nip: t.nip.slice(0, 50),
+      ...(t.nuptk ? { nuptk: t.nuptk.slice(0, 40) } : {}),
+      ...(t.pangkat ? { pangkat: t.pangkat.slice(0, 80) } : {}),
+      ...(t.golongan ? { golongan: t.golongan.slice(0, 40) } : {}),
+      ...(t.employmentStatus ? { employmentStatus: t.employmentStatus } : {}),
+      ...(t.education ? { education: t.education.slice(0, 80) } : {}),
+      ...(t.phone ? { phone: t.phone.slice(0, 30) } : {}),
+      ...(t.email ? { email: t.email.slice(0, 100) } : {}),
+      schedules: (t.schedules || []).slice(0, 24),
+    };
+    for (const k of Object.keys(base)) {
+      if (base[k] === undefined) delete base[k];
+    }
+    return base;
+  });
 
   const mutable = {
     activeSchoolId: sanitizeCloudId(activeSchoolId, 'school-1', 60),
@@ -272,9 +381,36 @@ export async function saveCloudWorkspaceDoc(
     teachers: safeTeachers,
   };
 
+  const allowedWorkspaceKeys = new Set([
+    'ownerId',
+    'activeSchoolId',
+    'campusItems',
+    'teachers',
+    'createdAt',
+    'updatedAt',
+  ]);
+
   try {
     const snap = await getDoc(ref);
+    const snapData = snap.exists() ? snap.data() : null;
+    const hasUnexpectedKey = snapData
+      ? Object.keys(snapData).some((k) => !allowedWorkspaceKeys.has(k))
+      : false;
+    const needsRecreate =
+      !snap.exists() ||
+      snapData?.ownerId !== workspaceId ||
+      !snapData?.createdAt ||
+      hasUnexpectedKey;
+
     if (!snap.exists()) {
+      await setDoc(ref, {
+        ownerId: workspaceId,
+        ...mutable,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (needsRecreate) {
+      await deleteDoc(ref);
       await setDoc(ref, {
         ownerId: workspaceId,
         ...mutable,
@@ -293,10 +429,10 @@ export async function saveCloudWorkspaceDoc(
 }
 
 export async function saveCloudTaskDoc(uid: string, task: TeacherTask): Promise<void> {
-  const docId = sanitizeCloudId(task.id, 'task-1', 80);
+  const docId = getScopedTaskDocId(uid, task.id);
   const path = `tasks/${docId}`;
   const ref = doc(db, 'tasks', docId);
-  const fields = buildTaskFields(task, uid);
+  const fields = buildTaskFields(task, uid, docId);
 
   try {
     const snap = await getDoc(ref);
@@ -322,8 +458,10 @@ export async function saveCloudTaskDoc(uid: string, task: TeacherTask): Promise<
   }
 }
 
-export async function deleteCloudTaskDoc(taskId: string): Promise<void> {
-  const docId = sanitizeCloudId(taskId, 'task-1', 80);
+export async function deleteCloudTaskDoc(taskId: string, uid?: string): Promise<void> {
+  const docId = uid
+    ? getScopedTaskDocId(uid, taskId)
+    : sanitizeCloudId(taskId, 'task-1', 80);
   const path = `tasks/${docId}`;
   try {
     await deleteDoc(doc(db, 'tasks', docId));
@@ -391,7 +529,7 @@ export async function loadFullCloudBundle(
 
   schoolsSnap.forEach((docSnap) => {
     const d = docSnap.data();
-    const sId = String(d.id || docSnap.id);
+    const sId = String(d.schoolId || d.id || docSnap.id);
     schools.push({
       id: sId,
       namaSekolah: String(d.namaSekolah || DEFAULT_SCHOOL_IDENTITY.namaSekolah),
@@ -403,6 +541,15 @@ export async function loadFullCloudBundle(
       logoSekolahUrl: typeof d.logoSekolahUrl === 'string' ? d.logoSekolahUrl : undefined,
       googleDriveFolderUrl:
         typeof d.googleDriveFolderUrl === 'string' ? d.googleDriveFolderUrl : undefined,
+      googleDriveEmail:
+        typeof d.googleDriveEmail === 'string' ? d.googleDriveEmail : undefined,
+      kecamatan: typeof d.kecamatan === 'string' ? d.kecamatan : undefined,
+      kabupaten: typeof d.kabupaten === 'string' ? d.kabupaten : undefined,
+      alamat: typeof d.alamat === 'string' ? d.alamat : undefined,
+      lat: typeof d.lat === 'number' ? d.lat : undefined,
+      lng: typeof d.lng === 'number' ? d.lng : undefined,
+      placeId: typeof d.placeId === 'string' ? d.placeId : undefined,
+      dioramaSlotId: typeof d.dioramaSlotId === 'string' ? d.dioramaSlotId : undefined,
       workStart: String(d.workStart || '06:30'),
       workEnd: String(d.workEnd || '16:00'),
       showTeachersAfterHours:
@@ -466,7 +613,7 @@ export async function loadFullCloudBundle(
   tasksSnap.forEach((docSnap) => {
     const d = docSnap.data();
     tasks.push({
-      id: String(d.id || docSnap.id),
+      id: String(d.taskId || d.id || docSnap.id),
       teacherId: String(d.teacherId || ''),
       title: String(d.title || 'Perangkat Ajar'),
       subject: String(d.subject || ''),

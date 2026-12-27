@@ -136,7 +136,13 @@ export type CampusItemKind =
   | 'tong_sampah'
   | 'tiang_bendera'
   | 'bangku'
-  | 'jalan';
+  | 'jalan'
+  | 'gorong_gorong'
+  | 'air_mancur'
+  | 'jembatan_kayu'
+  | 'gazebo'
+  | 'pergola'
+  | 'monumen';
 
 export type SchoolJenjang = 'SD' | 'SMP' | 'SMA' | 'SMK';
 export type UniformTeacherOverride = 'auto' | 'khaki' | 'korpri' | 'pgri';
@@ -151,6 +157,14 @@ export interface SchoolInstance {
   logoTutWuriUrl?: string;
   logoSekolahUrl?: string;
   googleDriveFolderUrl?: string;
+  googleDriveEmail?: string;
+  kecamatan?: string;
+  kabupaten?: string;
+  alamat?: string;
+  lat?: number;
+  lng?: number;
+  placeId?: string;
+  dioramaSlotId?: string;
   workStart: string;
   workEnd: string;
   showTeachersAfterHours?: boolean;
@@ -172,6 +186,8 @@ export interface CampusItem {
   depth: number;
   accentColor?: string;
   showLabel?: boolean;
+  lat?: number;
+  lng?: number;
 }
 
 export interface CampusCatalogEntry {
@@ -455,6 +471,60 @@ export const CAMPUS_CATALOG: CampusCatalogEntry[] = [
     showLabel: false,
     description: 'Jalur paving penghubung antar bangunan',
   },
+  {
+    kind: 'gorong_gorong',
+    label: 'Gorong-Gorong Air Jernih',
+    category: 'taman',
+    defaultWidth: 8.4,
+    defaultDepth: 1.8,
+    showLabel: true,
+    description: 'Saluran drainase berbatu dengan air jernih mengalir, terowongan gorong-gorong berteralis & jembatan batu kecil',
+  },
+  {
+    kind: 'air_mancur',
+    label: 'Air Mancur Taman',
+    category: 'taman',
+    defaultWidth: 3.8,
+    defaultDepth: 3.8,
+    showLabel: true,
+    description: 'Air mancur bertingkat dengan kolam biru jernih, pancuran air hidup & lampu taman lembut',
+  },
+  {
+    kind: 'jembatan_kayu',
+    label: 'Jembatan Kayu Lengkung',
+    category: 'taman',
+    defaultWidth: 3.2,
+    defaultDepth: 2.2,
+    showLabel: false,
+    description: 'Jembatan papan kayu lengkung dengan pagar pengaman & lentera sudut',
+  },
+  {
+    kind: 'gazebo',
+    label: 'Gazebo / Saung Baca',
+    category: 'taman',
+    defaultWidth: 4.0,
+    defaultDepth: 4.0,
+    showLabel: true,
+    description: 'Saung kayu beratap joglo lengkap dengan bangku literasi, meja baca & lampu gantung',
+  },
+  {
+    kind: 'pergola',
+    label: 'Pergola Bunga Rambat',
+    category: 'taman',
+    defaultWidth: 4.4,
+    defaultDepth: 2.2,
+    showLabel: false,
+    description: 'Kanopi taman berbalut tanaman rambat hijau & bunga bugenvil warna-warni',
+  },
+  {
+    kind: 'monumen',
+    label: 'Tugu / Monumen Prestasi',
+    category: 'taman',
+    defaultWidth: 2.6,
+    defaultDepth: 2.6,
+    showLabel: true,
+    description: 'Tugu marmer berhias buku & bola dunia kuningan dengan taman bunga melingkar',
+  },
 ];
 
 export interface TeacherScheduleSlot {
@@ -471,6 +541,13 @@ export interface TeacherProfile {
   name: string;
   initials: string;
   nip: string;
+  nuptk?: string;
+  pangkat?: string;
+  golongan?: string;
+  employmentStatus?: 'PNS' | 'PPPK' | 'GTY' | 'GTT / Honorer';
+  education?: string;
+  phone?: string;
+  email?: string;
   gender: 'male' | 'female';
   hijab: boolean;
   role: string;
@@ -483,7 +560,7 @@ export interface TeacherProfile {
   deskFacing: 1 | -1;
   outfitColor: string;
   hairColor: string;
-  uniformStyle?: 'khaki' | 'korpri' | 'pgri' | 'pjok' | 'kepsek';
+  uniformStyle?: 'khaki' | 'korpri' | 'pgri' | 'pjok' | 'kepsek' | 'penjaga';
   hasGlasses?: boolean;
   schoolId?: string;
   username?: string;
@@ -551,4 +628,70 @@ export interface ActivityLogEntry {
 }
 
 export type CameraMode = 'free' | 'eyes' | 'chase';
+
+export type SchoolDay = 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu';
+
+export type RosterActivityType =
+  | 'belajar'
+  | 'upacara'
+  | 'istirahat'
+  | 'olahraga'
+  | 'ibadah'
+  | 'ekskul'
+  | 'pulang';
+
+export interface WeeklyRosterEntry {
+  id: string;
+  schoolId?: string;
+  day: SchoolDay;
+  startTime: string;
+  endTime: string;
+  gradeLevel: string;
+  subject: string;
+  teacherId?: string;
+  buildingId?: string;
+  activityType: RosterActivityType;
+}
+
+export type ExamQuestionType = 'pg' | 'isian' | 'uraian';
+export type ExamDifficulty = 'mudah' | 'sedang' | 'sulit' | 'campuran';
+
+export interface ExamQuestionItem {
+  id: string;
+  type: ExamQuestionType;
+  subject: string;
+  phase: string;
+  gradeLevel: string;
+  topic: string;
+  difficulty?: ExamDifficulty;
+  cognitiveLevel?: string;
+  indicator?: string;
+  question: string;
+  options?: string[];
+  answerKey: string;
+  explanation?: string;
+  imageDataUrl?: string;
+  imageCaption?: string;
+  sourceTaskId?: string;
+  sourceTitle?: string;
+  isAiGenerated?: boolean;
+}
+
+export interface ExamPackage {
+  id: string;
+  schoolId?: string;
+  title: string;
+  examKind: 'PTS / STS' | 'PAS / SAS' | 'Sumatif Harian' | 'Ujian Sekolah';
+  subject: string;
+  phase: string;
+  gradeLevel: string;
+  semester: string;
+  durationMinutes: number;
+  questionIds: string[];
+  includeAnswerKey: boolean;
+  includeBlueprint: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 

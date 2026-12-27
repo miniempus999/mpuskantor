@@ -129,6 +129,26 @@ export function markdownToHtml(md: string): string {
       continue;
     }
 
+    // Standalone Markdown image: ![caption](src)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imgMatch) {
+      const alt = imgMatch[1].trim();
+      const src = imgMatch[2].trim();
+      const safeSrc =
+        /^(https?:\/\/|\/)/i.test(src) ||
+        /^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[a-zA-Z0-9+/=]+$/i.test(src);
+      if (safeSrc) {
+        html.push(
+          `<figure style="margin:8px 0 10px; text-align:center;">` +
+            `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" style="max-width:360px; max-height:210px; width:auto; height:auto; border:1px solid #d4cdc0; border-radius:6px; background:#ffffff; padding:4px; display:inline-block;" />` +
+            (alt ? `<figcaption style="font-size:9pt; color:#5c554b; margin-top:3px;">${escapeHtml(alt)}</figcaption>` : '') +
+            `</figure>`,
+        );
+      }
+      i++;
+      continue;
+    }
+
     // Paragraph
     const paraLines: string[] = [trimmed];
     i++;
@@ -138,6 +158,7 @@ export function markdownToHtml(md: string): string {
       !lines[i].trim().startsWith('#') &&
       !lines[i].trim().startsWith('|') &&
       !lines[i].trim().startsWith('>') &&
+      !lines[i].trim().startsWith('![') &&
       !/^[-*+]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {
@@ -211,7 +232,7 @@ function buildTaskOrientationChunks(
     </tr>
     <tr>
       <td style="background:#f3f4f6; font-weight:bold;">Guru Pengampu</td>
-      <td>${escapeHtml(teacher?.name || '-')} ${teacher?.nip ? `(NIP. ${escapeHtml(teacher.nip)})` : ''}</td>
+      <td>${escapeHtml(teacher?.name || '-')} ${teacher?.nip ? `(NIP. ${escapeHtml(teacher.nip)})` : ''}${teacher?.pangkat || teacher?.golongan ? ` · ${escapeHtml([teacher?.pangkat, teacher?.golongan].filter(Boolean).join(' / '))}` : ''}</td>
       <td style="background:#f3f4f6; font-weight:bold;">Fase / Kelas</td>
       <td>${escapeHtml(task.phase)} / ${escapeHtml(task.gradeLevel)}</td>
     </tr>
@@ -243,7 +264,7 @@ function buildTaskOrientationChunks(
         Guru Mata Pelajaran / Kelas
         <br/><br/><br/><br/>
         <strong><u>${escapeHtml(teacher?.name || 'Guru Pengampu')}</u></strong><br/>
-        NIP. ${escapeHtml(teacher?.nip || '-')}
+        ${teacher?.pangkat || teacher?.golongan ? `${escapeHtml([teacher?.pangkat, teacher?.golongan].filter(Boolean).join(' / '))}<br/>` : ''}NIP. ${escapeHtml(teacher?.nip || '-')}
       </td>
     </tr>
   </table>`;

@@ -219,6 +219,9 @@ export function KopHeader({ school, teacher, meta }: KopHeaderProps) {
                   <td className="border border-[#b8b2a6] px-2 sm:px-2.5 py-1.5">
                     {teacher?.name || '-'}
                     {teacher?.nip ? ` (NIP. ${teacher.nip})` : ''}
+                    {teacher?.pangkat || teacher?.golongan
+                      ? ` · ${[teacher?.pangkat, teacher?.golongan].filter(Boolean).join(' / ')}`
+                      : ''}
                   </td>
                   <td className="border border-[#b8b2a6] bg-[#f7f3eb] px-2 sm:px-2.5 py-1.5 font-semibold">
                     Fase / Kelas

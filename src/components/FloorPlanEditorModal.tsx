@@ -207,7 +207,7 @@ export function FloorPlanEditorModal({
                 <option value="all">Semua Elemen</option>
                 <option value="bangunan">Bangunan Sekolah</option>
                 <option value="lapangan">Lapangan & Olahraga</option>
-                <option value="taman">Taman, Kolam & Pohon</option>
+                <option value="taman">Taman, Air & Hiasan</option>
               </select>
             )}
             <button
@@ -356,7 +356,7 @@ export function FloorPlanEditorModal({
                       </div>
                       <div>
                         <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
-                          NIP / NUPTK
+                          NIP
                         </label>
                         <input
                           type="text"
@@ -377,6 +377,88 @@ export function FloorPlanEditorModal({
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
+                        NUPTK
+                      </label>
+                      <input
+                        type="text"
+                        value={teacher.nuptk || ''}
+                        onChange={(e) =>
+                          handleTeacherChange(teacher.id, { nuptk: e.target.value })
+                        }
+                        placeholder="Opsional"
+                        className="w-full rounded-lg border border-[#cfc8b8] px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
+                        Status
+                      </label>
+                      <select
+                        value={teacher.employmentStatus || 'PNS'}
+                        onChange={(e) =>
+                          handleTeacherChange(teacher.id, {
+                            employmentStatus: e.target.value as
+                              | 'PNS'
+                              | 'PPPK'
+                              | 'GTY'
+                              | 'GTT / Honorer',
+                          })
+                        }
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-2 py-1.5 text-xs"
+                      >
+                        <option value="PNS">PNS</option>
+                        <option value="PPPK">PPPK</option>
+                        <option value="GTY">GTY</option>
+                        <option value="GTT / Honorer">GTT / Honorer</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
+                        Pangkat
+                      </label>
+                      <input
+                        type="text"
+                        value={teacher.pangkat || ''}
+                        onChange={(e) =>
+                          handleTeacherChange(teacher.id, { pangkat: e.target.value })
+                        }
+                        placeholder="Penata / Pembina"
+                        className="w-full rounded-lg border border-[#cfc8b8] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
+                        Golongan
+                      </label>
+                      <input
+                        type="text"
+                        value={teacher.golongan || ''}
+                        onChange={(e) =>
+                          handleTeacherChange(teacher.id, { golongan: e.target.value })
+                        }
+                        placeholder="III/b / IV/a"
+                        className="w-full rounded-lg border border-[#cfc8b8] px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#5c554b] mb-1">
+                        Pendidikan
+                      </label>
+                      <input
+                        type="text"
+                        value={teacher.education || ''}
+                        onChange={(e) =>
+                          handleTeacherChange(teacher.id, { education: e.target.value })
+                        }
+                        placeholder="S1 PGSD"
+                        className="w-full rounded-lg border border-[#cfc8b8] px-2 py-1.5 text-xs"
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -498,7 +580,8 @@ export function FloorPlanEditorModal({
                               | 'korpri'
                               | 'pgri'
                               | 'pjok'
-                              | 'kepsek',
+                              | 'kepsek'
+                              | 'penjaga',
                           })
                         }
                         className="w-full rounded-lg border border-[#cfc8b8] bg-white px-2 py-1.5 text-xs"
@@ -508,6 +591,7 @@ export function FloorPlanEditorModal({
                         <option value="pgri">Batik PGRI</option>
                         <option value="pjok">Olahraga PJOK</option>
                         <option value="kepsek">Kepala Sekolah</option>
+                        <option value="penjaga">Penjaga Sekolah</option>
                       </select>
                     </div>
                   </div>

@@ -6,13 +6,22 @@ import { getTeacherDeskWorldTransform } from '../data/defaultSchool';
 import {
   CameraMode,
   CampusItem,
+  SchoolDay,
   TeacherProfile,
   TeacherTask,
   UniformPjokOverride,
   UniformTeacherOverride,
+  WeeklyRosterEntry,
 } from '../types/school';
 
 export type SimulationCommand = 'routine' | 'work' | 'meeting' | 'break';
+
+export interface TourStateInfo {
+  active: boolean;
+  label: string;
+  index: number;
+  total: number;
+}
 
 export interface SchoolOffice3DHandle {
   zoomIn: () => void;
@@ -21,6 +30,9 @@ export interface SchoolOffice3DHandle {
   resetView: () => void;
   focusBuilding: (buildingId: string) => void;
   focusTeachersRoom: () => void;
+  startCampusTour: () => void;
+  stopCampusTour: () => void;
+  nextTourStop: () => void;
 }
 
 interface SchoolOffice3DProps {
@@ -34,6 +46,8 @@ interface SchoolOffice3DProps {
   transparentRoofs: boolean;
   hideLabels: boolean;
   clockHour: number;
+  activeDay?: SchoolDay;
+  weeklyRoster?: WeeklyRosterEntry[];
   cameraMode: CameraMode;
   paused: boolean;
   simCommand: SimulationCommand;
@@ -51,6 +65,7 @@ interface SchoolOffice3DProps {
   onOpenTask: (taskId: string) => void;
   onOpenTeacherTaskModal: (teacherId: string) => void;
   onExitFollow: () => void;
+  onTourStateChange?: (state: TourStateInfo) => void;
 }
 
 // Pre-allocated scratch vectors & colors (zero GC inside animation loop)
@@ -61,28 +76,58 @@ const _forwardVec = new THREE.Vector3();
 const _dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _dragHit = new THREE.Vector3();
 const _skyColor = new THREE.Color();
+const _zenithColor = new THREE.Color();
 const _sunColor = new THREE.Color();
+const _sunGlowColor = new THREE.Color();
+const _cloudColor = new THREE.Color();
+const _grassColor = new THREE.Color();
 const _hemiSkyColor = new THREE.Color();
 const _hemiGroundColor = new THREE.Color();
 const _fillColor = new THREE.Color();
+const _atmosTint = new THREE.Color();
+const _baseHillCol = new THREE.Color();
+const _valleyTint = new THREE.Color();
+const _sunSkyDir = new THREE.Vector3(0.4, 0.5, -0.7).normalize();
 
-const COL_NIGHT = new THREE.Color(0x040711);
-const COL_DAWN = new THREE.Color(0xf0c29e);
-const COL_MORNING = new THREE.Color(0xdaf0f7);
-const COL_NOON = new THREE.Color(0xcde7f7);
-const COL_SUNSET = new THREE.Color(0xe69f73);
-const COL_DUSK = new THREE.Color(0x28274a);
+const COL_NIGHT = new THREE.Color(0x060b19);
+const COL_DAWN = new THREE.Color(0xf4b28a);
+const COL_MORNING = new THREE.Color(0xc5e6fb);
+const COL_NOON = new THREE.Color(0xd0ecfc);
+const COL_SUNSET = new THREE.Color(0xf28d57);
+const COL_DUSK = new THREE.Color(0x28264a);
 
-const SUN_MORNING = new THREE.Color(0xffe5c2);
-const SUN_NOON = new THREE.Color(0xfff7ea);
-const SUN_SUNSET = new THREE.Color(0xff964f);
-const SUN_MOON = new THREE.Color(0x6d90d6);
+const ZENITH_NIGHT = new THREE.Color(0x030611);
+const ZENITH_DAWN = new THREE.Color(0x4c74b8);
+const ZENITH_MORNING = new THREE.Color(0x5aa7e6);
+const ZENITH_NOON = new THREE.Color(0x4698e0);
+const ZENITH_SUNSET = new THREE.Color(0x3f4f8c);
+const ZENITH_DUSK = new THREE.Color(0x0e1530);
 
-const HEMI_DAY_GROUND = new THREE.Color(0x89aa64);
-const HEMI_NIGHT_GROUND = new THREE.Color(0x050812);
-const HEMI_NIGHT_SKY = new THREE.Color(0x131d38);
-const FILL_DAY_COLOR = new THREE.Color(0xd9eaf5);
-const FILL_NIGHT_COLOR = new THREE.Color(0x263a66);
+const SUN_MORNING = new THREE.Color(0xffdfa8);
+const SUN_NOON = new THREE.Color(0xfff4dd);
+const SUN_SUNSET = new THREE.Color(0xff8e48);
+const SUN_MOON = new THREE.Color(0x7c9fe0);
+
+const CLOUD_DAWN = new THREE.Color(0xffdec9);
+const CLOUD_DAY = new THREE.Color(0xf8fafc);
+const CLOUD_SUNSET = new THREE.Color(0xffc99e);
+const CLOUD_NIGHT = new THREE.Color(0x1f2d4d);
+
+const GRASS_MORNING = new THREE.Color(0x73b047);
+const GRASS_NOON = new THREE.Color(0x6cb04a);
+const GRASS_SUNSET = new THREE.Color(0x7da03e);
+const SCHOOL_GRASS_NIGHT = new THREE.Color(0x436e38);
+const VALLEY_GRASS_MORNING = new THREE.Color(0xf5fce8);
+const VALLEY_GRASS_NOON = new THREE.Color(0xffffff);
+const VALLEY_GRASS_SUNSET = new THREE.Color(0xffe7c9);
+const VALLEY_GRASS_NIGHT = new THREE.Color(0x889ec4);
+
+const HEMI_DAY_SKY = new THREE.Color(0xd8ecff);
+const HEMI_DAY_GROUND = new THREE.Color(0x2d5a34);
+const HEMI_NIGHT_SKY = new THREE.Color(0x182548);
+const HEMI_NIGHT_GROUND = new THREE.Color(0x070b18);
+const FILL_DAY_COLOR = new THREE.Color(0x93c5fd);
+const FILL_NIGHT_COLOR = new THREE.Color(0x385088);
 const COL_WHITE = new THREE.Color(0xffffff);
 
 const WALLED_KINDS = new Set([
@@ -106,6 +151,7 @@ type LegoUniformType =
   | 'korpri'
   | 'pgri'
   | 'pjok'
+  | 'penjaga'
   | 'sd_boy'
   | 'sd_girl';
 
@@ -145,6 +191,7 @@ interface TeacherRuntime {
   sayVariant: 'active' | 'drafting' | 'review' | 'done';
   sayUntil: number;
   lastStatus: string;
+  caretakerTask?: 'patrol' | 'sweep' | 'water' | 'plant';
 }
 
 interface StudentRuntime {
@@ -240,6 +287,12 @@ function resolveUniformStyle(
   uniformTeacher: UniformTeacherOverride = 'auto',
   uniformPjok: UniformPjokOverride = 'pjok',
 ): LegoUniformType {
+  const isPenjaga =
+    teacher.uniformStyle === 'penjaga' ||
+    /penjaga|kebersihan|tukang\s*kebun|pesuruh|caraka/i.test(teacher.role);
+  if (isPenjaga) {
+    return 'penjaga';
+  }
   const isPjok =
     teacher.uniformStyle === 'pjok' || /pjok|olahraga/i.test(teacher.role);
   if (isPjok) {
@@ -271,6 +324,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       transparentRoofs,
       hideLabels,
       clockHour,
+      activeDay = 'Senin',
+      weeklyRoster = [],
       cameraMode,
       paused,
       simCommand,
@@ -288,6 +343,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       onOpenTask,
       onOpenTeacherTaskModal,
       onExitFollow,
+      onTourStateChange,
     },
     ref,
   ) {
@@ -307,6 +363,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       transparentRoofs,
       hideLabels,
       clockHour,
+      activeDay,
+      weeklyRoster,
       cameraMode,
       paused,
       simCommand,
@@ -324,6 +382,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       onOpenTask,
       onOpenTeacherTaskModal,
       onExitFollow,
+      onTourStateChange,
     });
     propsRef.current = {
       schoolName,
@@ -336,6 +395,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       transparentRoofs,
       hideLabels,
       clockHour,
+      activeDay,
+      weeklyRoster,
       cameraMode,
       paused,
       simCommand,
@@ -353,6 +414,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       onOpenTask,
       onOpenTeacherTaskModal,
       onExitFollow,
+      onTourStateChange,
     };
 
     const sceneApiRef = useRef<{
@@ -369,6 +431,9 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       ) => void;
       updateSelectionHighlight: (selectedId: string | null, isLayout: boolean) => void;
       requestSoftTransition: (camPos: THREE.Vector3, targetPos: THREE.Vector3) => void;
+      startCampusTour: () => void;
+      stopCampusTour: () => void;
+      nextTourStop: () => void;
     } | null>(null);
     const didMountRebuildRef = useRef(false);
 
@@ -376,6 +441,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       zoomIn: () => {
         const api = sceneApiRef.current;
         if (!api) return;
+        api.stopCampusTour();
         const dir = api.camera.position.clone().sub(api.controls.target);
         dir.multiplyScalar(0.8);
         if (dir.length() >= 6) {
@@ -385,6 +451,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       zoomOut: () => {
         const api = sceneApiRef.current;
         if (!api) return;
+        api.stopCampusTour();
         const dir = api.camera.position.clone().sub(api.controls.target);
         dir.multiplyScalar(1.25);
         if (dir.length() <= 96) {
@@ -394,6 +461,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       rotateStep: () => {
         const api = sceneApiRef.current;
         if (!api) return;
+        api.stopCampusTour();
         const offset = api.camera.position.clone().sub(api.controls.target);
         offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4);
         api.requestSoftTransition(api.controls.target.clone().add(offset), api.controls.target.clone());
@@ -401,6 +469,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       resetView: () => {
         const api = sceneApiRef.current;
         if (!api) return;
+        api.stopCampusTour();
         propsRef.current.onExitFollow();
         api.setOverviewCamera();
       },
@@ -409,6 +478,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         if (!api) return;
         const item = propsRef.current.campusItems.find((c) => c.id === buildingId);
         if (!item) return;
+        api.stopCampusTour();
         propsRef.current.onExitFollow();
         api.focusPoint(item.x, item.z, Math.max(12.5, Math.max(item.width, item.depth) * 1.9));
       },
@@ -419,8 +489,21 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           propsRef.current.campusItems.find((c) => c.kind === 'ruang_guru') ||
           propsRef.current.campusItems[0];
         if (!rg) return;
+        api.stopCampusTour();
         propsRef.current.onExitFollow();
         api.focusPoint(rg.x, rg.z, 13.5);
+      },
+      startCampusTour: () => {
+        const api = sceneApiRef.current;
+        if (!api) return;
+        propsRef.current.onExitFollow();
+        api.startCampusTour();
+      },
+      stopCampusTour: () => {
+        sceneApiRef.current?.stopCampusTour();
+      },
+      nextTourStop: () => {
+        sceneApiRef.current?.nextTourStop();
       },
     }));
 
@@ -460,7 +543,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       renderer.setSize(width, height);
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = 0.9;
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.domElement.style.display = 'block';
@@ -478,15 +561,16 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0xdaf0f7);
-      const sceneFog = new THREE.FogExp2(0xdaf0f7, 0.004);
+      scene.background = new THREE.Color(0xd0ecfc);
+      const sceneFog = new THREE.Fog(0xd0ecfc, 112, 250);
       scene.fog = sceneFog;
 
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environmentIntensity = 0.42;
       pmremGenerator.dispose();
 
-      const camera = new THREE.PerspectiveCamera(36, width / height, 0.2, 340);
+      const camera = new THREE.PerspectiveCamera(36, width / height, 0.2, 420);
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.075;
@@ -495,12 +579,12 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       controls.minDistance = 6;
       controls.maxDistance = 96;
 
-      // Dynamic Day/Night Lights
-      const hemi = new THREE.HemisphereLight(0xffffff, 0x89aa64, 0.9);
+      // Dynamic Day/Night Lights (calibrated to KecamatanDiorama3D across Pagi, Siang, Sore, Malam)
+      const hemi = new THREE.HemisphereLight(0xd8ecff, 0x2d5a34, 0.48);
       scene.add(hemi);
 
-      const sun = new THREE.DirectionalLight(0xfff5e4, 0.96);
-      sun.position.set(18, 42, 26);
+      const sun = new THREE.DirectionalLight(0xfff0d4, 1.15);
+      sun.position.set(36, 54, 28);
       sun.castShadow = !isSoftwareGl;
       sun.shadow.mapSize.set(1024, 1024);
       sun.shadow.camera.left = -40;
@@ -508,18 +592,18 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       sun.shadow.camera.top = 30;
       sun.shadow.camera.bottom = -30;
       sun.shadow.camera.near = 2;
-      sun.shadow.camera.far = 115;
+      sun.shadow.camera.far = 140;
       sun.shadow.bias = -0.0005;
       sun.shadow.normalBias = 0.025;
       scene.add(sun);
 
-      const fill = new THREE.DirectionalLight(0xd9eaf5, 0.35);
-      fill.position.set(-22, 20, -20);
+      const fill = new THREE.DirectionalLight(0x93c5fd, 0.28);
+      fill.position.set(-40, 26, -34);
       scene.add(fill);
 
       const campusNightLights: THREE.PointLight[] = [];
       const campusNightLightRoles: ('lamp' | 'room')[] = [];
-      for (let i = 0; i < 18; i++) {
+      for (let i = 0; i < 22; i++) {
         const pl = new THREE.PointLight(0xffbe62, 0, 22, 1.6);
         pl.position.set(0, 3.0, 0);
         scene.add(pl);
@@ -549,7 +633,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       const moonTex = new THREE.CanvasTexture(moonCanvas);
       moonTex.colorSpace = THREE.SRGBColorSpace;
 
-      const moonGeo = new THREE.SphereGeometry(2.7, 20, 16);
+      const moonGeo = new THREE.SphereGeometry(4.2, 20, 16);
       const moonMat = new THREE.MeshBasicMaterial({
         map: moonTex,
         color: 0xfef3c7,
@@ -557,7 +641,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         toneMapped: false,
       });
       const moonMesh = new THREE.Mesh(moonGeo, moonMat);
-      moonMesh.position.set(-26, 30, -54);
+      moonMesh.position.set(-72, 64, -128);
       moonMesh.visible = false;
       scene.add(moonMesh);
 
@@ -582,24 +666,24 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         fog: false,
       });
       const moonHaloSprite = new THREE.Sprite(moonHaloMat);
-      moonHaloSprite.scale.set(16, 16, 1);
+      moonHaloSprite.scale.set(28, 28, 1);
       moonMesh.add(moonHaloSprite);
 
-      // Rich two-layer starfield (steady stars + twinkling bright stars)
-      const starPositions = new Float32Array(320 * 3);
-      for (let i = 0; i < 320; i++) {
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.random() * Math.PI * 0.45;
-        const r = 115;
+      // Rich two-layer starfield matching Kecamatan sky dome (steady stars + twinkling bright stars)
+      const starPositions = new Float32Array(360 * 3);
+      for (let i = 0; i < 360; i++) {
+        const theta = (i * 2.399963) % (Math.PI * 2);
+        const phi = ((i * 0.61803) % 1) * Math.PI * 0.44;
+        const r = 242;
         starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-        starPositions[i * 3 + 1] = Math.max(8, r * Math.cos(phi));
+        starPositions[i * 3 + 1] = Math.max(20, r * Math.cos(phi));
         starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
       }
       const starGeo = new THREE.BufferGeometry();
       starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
       const starMat = new THREE.PointsMaterial({
         color: 0xe2ecff,
-        size: 0.95,
+        size: 1.55,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -609,18 +693,18 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
 
       const starTwinklePositions = new Float32Array(120 * 3);
       for (let i = 0; i < 120; i++) {
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.random() * Math.PI * 0.42;
-        const r = 112;
+        const theta = (i * 3.14159 + 0.7) % (Math.PI * 2);
+        const phi = ((i * 0.38196) % 1) * Math.PI * 0.41;
+        const r = 234;
         starTwinklePositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-        starTwinklePositions[i * 3 + 1] = Math.max(11, r * Math.cos(phi));
+        starTwinklePositions[i * 3 + 1] = Math.max(26, r * Math.cos(phi));
         starTwinklePositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
       }
       const starTwinkleGeo = new THREE.BufferGeometry();
       starTwinkleGeo.setAttribute('position', new THREE.BufferAttribute(starTwinklePositions, 3));
       const starTwinkleMat = new THREE.PointsMaterial({
         color: 0xfef3c7,
-        size: 1.35,
+        size: 2.15,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -674,12 +758,243 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       fireflyPoints.visible = false;
       scene.add(fireflyPoints);
 
-      const horizonGrid = new THREE.GridHelper(200, 66, 0xbdd2da, 0xd1e2e8);
-      const horizonGridMat = horizonGrid.material as THREE.LineBasicMaterial;
-      horizonGridMat.transparent = true;
-      horizonGridMat.opacity = 0.55;
-      horizonGrid.position.y = -0.06;
-      scene.add(horizonGrid);
+      // Atmospheric Gradient Sky Dome + Solar Horizon Scattering (matching Kecamatan diorama)
+      const skyDomeGeo = new THREE.SphereGeometry(285, 32, 20);
+      const skyDomeMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTopColor: { value: new THREE.Color(0x5aa7e6) },
+          uHorizonColor: { value: new THREE.Color(0xc5e6fb) },
+          uSunDir: { value: new THREE.Vector3(0.4, 0.5, -0.7) },
+          uSunGlowColor: { value: new THREE.Color(0xffdfa8) },
+          uSunGlowStrength: { value: 0.35 },
+        },
+        vertexShader: `
+          varying vec3 vWorldDir;
+          void main() {
+            vWorldDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uTopColor;
+          uniform vec3 uHorizonColor;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunGlowColor;
+          uniform float uSunGlowStrength;
+          varying vec3 vWorldDir;
+          void main() {
+            vec3 dir = normalize(vWorldDir);
+            float h = clamp(dir.y, 0.0, 1.0);
+            float grad = pow(h, 0.55);
+            vec3 col = mix(uHorizonColor, uTopColor, grad);
+            float below = clamp(-dir.y * 4.0, 0.0, 1.0);
+            col = mix(col, uHorizonColor * 0.9, below);
+            float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+            float halo = pow(sunAmt, 5.0) * 0.65 + pow(sunAmt, 24.0) * 0.55;
+            col += uSunGlowColor * halo * uSunGlowStrength;
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      });
+      const skyDome = new THREE.Mesh(skyDomeGeo, skyDomeMat);
+      skyDome.renderOrder = -10;
+      scene.add(skyDome);
+
+      // Visible Sun Disc + Warm Solar Corona (arcs visibly behind distant mountain horizon)
+      const sunGeo = new THREE.SphereGeometry(5.2, 20, 16);
+      const sunMat = new THREE.MeshBasicMaterial({
+        color: 0xfff3c4,
+        fog: false,
+        toneMapped: false,
+      });
+      const sunMesh = new THREE.Mesh(sunGeo, sunMat);
+      sunMesh.position.set(60, 56, -120);
+      scene.add(sunMesh);
+
+      const sunHaloCanvas = document.createElement('canvas');
+      sunHaloCanvas.width = 128;
+      sunHaloCanvas.height = 128;
+      const shCtx = sunHaloCanvas.getContext('2d')!;
+      const shGrad = shCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
+      shGrad.addColorStop(0, 'rgba(255, 246, 198, 0.92)');
+      shGrad.addColorStop(0.32, 'rgba(255, 210, 130, 0.42)');
+      shGrad.addColorStop(1, 'rgba(255, 175, 95, 0)');
+      shCtx.fillStyle = shGrad;
+      shCtx.fillRect(0, 0, 128, 128);
+      const sunHaloTex = new THREE.CanvasTexture(sunHaloCanvas);
+      sunHaloTex.colorSpace = THREE.SRGBColorSpace;
+      const sunHaloMat = new THREE.SpriteMaterial({
+        map: sunHaloTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      });
+      const sunHaloSprite = new THREE.Sprite(sunHaloMat);
+      sunHaloSprite.scale.set(36, 36, 1);
+      sunMesh.add(sunHaloSprite);
+
+      // Faceted Stylized Sky Clouds (matching Kecamatan diorama)
+      const cloudMat = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0xfff3e0,
+        emissiveIntensity: 0.08,
+        roughness: 0.92,
+        metalness: 0,
+        transparent: true,
+        opacity: 0.84,
+        fog: false,
+      });
+      const cloudPuffGeo = new THREE.DodecahedronGeometry(1.5, 0);
+      const cloudPuffSideGeo = new THREE.DodecahedronGeometry(1.15, 0);
+      const cloudGroup = new THREE.Group();
+      const cloudClusters: {
+        group: THREE.Group;
+        baseY: number;
+        z: number;
+        speed: number;
+        phase: number;
+      }[] = [];
+      const cloudPresets = [
+        { x: -38, y: 26, z: -48, s: 1.25, speed: 0.72 },
+        { x: 14, y: 29, z: -56, s: 1.45, speed: 0.56 },
+        { x: -22, y: 28, z: 32, s: 1.05, speed: 0.64 },
+        { x: 34, y: 27, z: 24, s: 1.22, speed: 0.68 },
+        { x: -68, y: 31, z: -76, s: 1.9, speed: 0.45 },
+        { x: 64, y: 30, z: -74, s: 1.75, speed: 0.52 },
+        { x: 0, y: 32, z: 68, s: 1.65, speed: 0.48 },
+      ];
+      cloudPresets.forEach((cp, idx) => {
+        const cg = new THREE.Group();
+        const p1 = new THREE.Mesh(cloudPuffGeo, cloudMat);
+        const p2 = new THREE.Mesh(cloudPuffSideGeo, cloudMat);
+        p2.position.set(1.25, -0.18, 0.25);
+        const p3 = new THREE.Mesh(cloudPuffSideGeo, cloudMat);
+        p3.position.set(-1.15, -0.22, -0.15);
+        p3.scale.setScalar(0.92);
+        cg.add(p1, p2, p3);
+        cg.position.set(cp.x, cp.y, cp.z);
+        cg.scale.set(cp.s * 1.4, cp.s * 0.58, cp.s);
+        cloudGroup.add(cg);
+        cloudClusters.push({
+          group: cg,
+          baseY: cp.y,
+          z: cp.z,
+          speed: cp.speed,
+          phase: idx * 1.15,
+        });
+      });
+      scene.add(cloudGroup);
+
+      // Soaring Daytime Campus Birds (gentle circling silhouettes during pagi - sore)
+      const birdWingGeo = new THREE.BoxGeometry(0.46, 0.04, 0.14);
+      const birdMat = new THREE.MeshBasicMaterial({
+        color: 0x263244,
+        transparent: true,
+        opacity: 0.78,
+        fog: false,
+      });
+      const birdGroup = new THREE.Group();
+      const soaringBirds: {
+        group: THREE.Group;
+        leftWing: THREE.Mesh;
+        rightWing: THREE.Mesh;
+        cx: number;
+        cz: number;
+        y: number;
+        radius: number;
+        speed: number;
+        phase: number;
+      }[] = [];
+      for (let i = 0; i < 6; i++) {
+        const bg = new THREE.Group();
+        const lw = new THREE.Mesh(birdWingGeo, birdMat);
+        lw.position.set(-0.2, 0, 0);
+        const rw = new THREE.Mesh(birdWingGeo, birdMat);
+        rw.position.set(0.2, 0, 0);
+        bg.add(lw, rw);
+        birdGroup.add(bg);
+        soaringBirds.push({
+          group: bg,
+          leftWing: lw,
+          rightWing: rw,
+          cx: -10 + (i % 3) * 11,
+          cz: -10 + Math.floor(i / 3) * 14,
+          y: 13.5 + (i % 3) * 2.4,
+          radius: 7 + (i % 4) * 2.6,
+          speed: 0.24 + (i % 3) * 0.05,
+          phase: i * 1.25,
+        });
+      }
+      scene.add(birdGroup);
+
+      // Morning & Golden-Hour Floating Sun-Motes (pollen/warm dust drifting in sunlight)
+      const SUN_DUST_COUNT = 30;
+      const sunDustOrigins: { x: number; y: number; z: number; phase: number; speed: number }[] = [];
+      const sunDustPositions = new Float32Array(SUN_DUST_COUNT * 3);
+      for (let i = 0; i < SUN_DUST_COUNT; i++) {
+        sunDustOrigins.push({
+          x: (Math.random() - 0.5) * 44,
+          y: 0.9 + Math.random() * 3.8,
+          z: (Math.random() - 0.5) * 28,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.35 + Math.random() * 0.45,
+        });
+        sunDustPositions[i * 3] = sunDustOrigins[i].x;
+        sunDustPositions[i * 3 + 1] = sunDustOrigins[i].y;
+        sunDustPositions[i * 3 + 2] = sunDustOrigins[i].z;
+      }
+      const sunDustGeo = new THREE.BufferGeometry();
+      const sunDustPosAttr = new THREE.BufferAttribute(sunDustPositions, 3);
+      sunDustGeo.setAttribute('position', sunDustPosAttr);
+      const sunDustMat = new THREE.PointsMaterial({
+        map: fireflyTex,
+        color: 0xfff0b8,
+        size: 0.36,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const sunDustPoints = new THREE.Points(sunDustGeo, sunDustMat);
+      scene.add(sunDustPoints);
+
+      // Continuous Patched Countryside Valley Meadow (matching Kecamatan diorama horizon ground)
+      const valleyCanvas = document.createElement('canvas');
+      valleyCanvas.width = 256;
+      valleyCanvas.height = 256;
+      const vCtx = valleyCanvas.getContext('2d')!;
+      vCtx.fillStyle = '#478b46';
+      vCtx.fillRect(0, 0, 256, 256);
+      const patchCols = ['#4d934b', '#3f8141', '#549a4e', '#448745'];
+      for (let py = 0; py < 8; py++) {
+        for (let px = 0; px < 8; px++) {
+          vCtx.fillStyle = patchCols[(px * 3 + py * 5) % patchCols.length];
+          vCtx.fillRect(px * 32 + 1, py * 32 + 1, 30, 30);
+        }
+      }
+      const valleyGroundTex = new THREE.CanvasTexture(valleyCanvas);
+      valleyGroundTex.colorSpace = THREE.SRGBColorSpace;
+      valleyGroundTex.wrapS = THREE.RepeatWrapping;
+      valleyGroundTex.wrapT = THREE.RepeatWrapping;
+      valleyGroundTex.repeat.set(22, 22);
+      valleyGroundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+      const outerGroundGeo = new THREE.CircleGeometry(275, 64);
+      const outerGroundMat = new THREE.MeshStandardMaterial({
+        map: valleyGroundTex,
+        roughness: 0.92,
+        metalness: 0.01,
+      });
+      const outerGround = new THREE.Mesh(outerGroundGeo, outerGroundMat);
+      outerGround.rotation.x = -Math.PI / 2;
+      outerGround.position.set(0, -0.22, 0);
+      outerGround.receiveShadow = true;
+      scene.add(outerGround);
 
       // LEGO Baseplate grass lawn (with subtle LEGO plastic gloss)
       const grassBaseGeo = new THREE.BoxGeometry(68, 0.2, 46);
@@ -692,6 +1007,774 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       grassBase.position.set(-1, -0.11, 0.5);
       grassBase.receiveShadow = true;
       scene.add(grassBase);
+
+      // Surrounding Highway (Jalan Raya Utama in front of school gate), Distant Hills, Outer Trees & Mist
+      const sceneryGroup = new THREE.Group();
+      scene.add(sceneryGroup);
+
+      // Track disposables created for surrounding scenery
+      const sceneryGeos: THREE.BufferGeometry[] = [];
+      const sceneryMats: THREE.Material[] = [];
+      const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+        sceneryGeos.push(g);
+        return g;
+      };
+      const trackMat = <T extends THREE.Material>(m: T): T => {
+        sceneryMats.push(m);
+        return m;
+      };
+
+      // 1) Jalan Raya Utama (2-lane arterial highway along z = 27.6 extending out toward horizon foothills)
+      const roadAsphaltMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x363d47, roughness: 0.82, metalness: 0.04 }),
+      );
+      const roadAsphalt = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(340, 0.1, 7.2)), roadAsphaltMat);
+      roadAsphalt.position.set(0, -0.18, 27.6);
+      roadAsphalt.receiveShadow = true;
+      sceneryGroup.add(roadAsphalt);
+
+      // Sidewalks (Trotoar) + Driveway Apron connecting School Gate to Highway
+      const sidewalkMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xd8d0c1, roughness: 0.72, metalness: 0.02 }),
+      );
+      const northWalk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(340, 0.14, 1.35)), sidewalkMat);
+      northWalk.position.set(0, -0.15, 23.85);
+      northWalk.receiveShadow = true;
+      const southWalk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(340, 0.14, 1.45)), sidewalkMat);
+      southWalk.position.set(0, -0.15, 31.85);
+      southWalk.receiveShadow = true;
+      const gateApron = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.6, 0.14, 5.4)), sidewalkMat);
+      gateApron.position.set(0, -0.07, 21.8);
+      gateApron.receiveShadow = true;
+      sceneryGroup.add(northWalk, southWalk, gateApron);
+
+      // Perpendicular Kecamatan Arterial Country Roads flanking outer East & West countryside
+      const crossRoadLen = 196;
+      for (const rx of [-64, 64]) {
+        const crWalk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.8, 0.12, crossRoadLen)), sidewalkMat);
+        crWalk.position.set(rx, -0.17, -74.0);
+        const crAsph = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 0.06, crossRoadLen)), roadAsphaltMat);
+        crAsph.position.set(rx, -0.12, -74.0);
+        const srWalk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.8, 0.12, 138)), sidewalkMat);
+        srWalk.position.set(rx, -0.17, 101.0);
+        const srAsph = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 0.06, 138)), roadAsphaltMat);
+        srAsph.position.set(rx, -0.12, 101.0);
+        sceneryGroup.add(crWalk, crAsph, srWalk, srAsph);
+      }
+
+      // ZoSS (Zona Selamat Sekolah) red band & correctly oriented Zebra Cross (horizontal bars across N-S crossing)
+      const zossMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xb93d32, roughness: 0.78 }),
+      );
+      const zossBand = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.4, 0.02, 7.12)), zossMat);
+      zossBand.position.set(0, -0.128, 27.6);
+      sceneryGroup.add(zossBand);
+
+      const stripeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }));
+      const zebraGeo = trackGeo(new THREE.BoxGeometry(3.4, 0.024, 0.54));
+      for (let zi = 0; zi < 7; zi++) {
+        const zMesh = new THREE.Mesh(zebraGeo, stripeMat);
+        zMesh.position.set(0, -0.122, 24.75 + zi * 0.95);
+        sceneryGroup.add(zMesh);
+      }
+
+      // Dashed center road divider lines (InstancedMesh)
+      const dashGeo = trackGeo(new THREE.BoxGeometry(2.2, 0.02, 0.18));
+      const dashCount = 66;
+      const dashInst = new THREE.InstancedMesh(dashGeo, stripeMat, dashCount);
+      const dummyObj = new THREE.Object3D();
+      let dashIdx = 0;
+      for (let i = 0; i < dashCount; i++) {
+        const dx = -165 + i * 5.1;
+        if (Math.abs(dx) < 3.6 || Math.abs(Math.abs(dx) - 64) < 3.6) continue;
+        dummyObj.position.set(dx, -0.124, 27.6);
+        dummyObj.rotation.set(0, 0, 0);
+        dummyObj.scale.set(1, 1, 1);
+        dummyObj.updateMatrix();
+        dashInst.setMatrixAt(dashIdx++, dummyObj.matrix);
+      }
+      dashInst.count = dashIdx;
+      dashInst.instanceMatrix.needsUpdate = true;
+      dashInst.computeBoundingSphere();
+      sceneryGroup.add(dashInst);
+
+      // Additive Headlight Beam & Road Streetlight Pool Textures
+      const beamCanvas = document.createElement('canvas');
+      beamCanvas.width = 128;
+      beamCanvas.height = 64;
+      const bCtx = beamCanvas.getContext('2d')!;
+      const bGrad = bCtx.createLinearGradient(0, 32, 128, 32);
+      bGrad.addColorStop(0, 'rgba(255, 246, 196, 0.85)');
+      bGrad.addColorStop(0.45, 'rgba(255, 232, 160, 0.35)');
+      bGrad.addColorStop(1, 'rgba(255, 224, 130, 0)');
+      bCtx.fillStyle = bGrad;
+      bCtx.beginPath();
+      bCtx.moveTo(0, 26);
+      bCtx.lineTo(128, 2);
+      bCtx.lineTo(128, 62);
+      bCtx.lineTo(0, 38);
+      bCtx.closePath();
+      bCtx.fill();
+      const beamTex = new THREE.CanvasTexture(beamCanvas);
+      beamTex.colorSpace = THREE.SRGBColorSpace;
+      const carBeamMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: beamTex,
+          color: 0xfff1b8,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      );
+
+      const pjuCanvas = document.createElement('canvas');
+      pjuCanvas.width = 128;
+      pjuCanvas.height = 128;
+      const pCtx = pjuCanvas.getContext('2d')!;
+      const pGrad = pCtx.createRadialGradient(64, 64, 4, 64, 64, 60);
+      pGrad.addColorStop(0, 'rgba(255, 224, 145, 0.72)');
+      pGrad.addColorStop(0.5, 'rgba(255, 198, 102, 0.25)');
+      pGrad.addColorStop(1, 'rgba(255, 180, 75, 0)');
+      pCtx.fillStyle = pGrad;
+      pCtx.fillRect(0, 0, 128, 128);
+      const pjuPoolTex = new THREE.CanvasTexture(pjuCanvas);
+      pjuPoolTex.colorSpace = THREE.SRGBColorSpace;
+      const pjuPoolMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: pjuPoolTex,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      );
+
+      // Roadside Streetlights (PJU) + Night Ground Light Pools along far sidewalk
+      const poleMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x3b4452, roughness: 0.45, metalness: 0.5 }),
+      );
+      const pjuBulbMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xfff6d6,
+          emissive: 0xffc663,
+          emissiveIntensity: 0,
+          roughness: 0.2,
+          toneMapped: false,
+        }),
+      );
+      const pjuPoleGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 8));
+      const pjuArmGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.08, 1.15));
+      const pjuLampGeo = trackGeo(new THREE.BoxGeometry(0.34, 0.09, 0.5));
+      const pjuPoolGeo = trackGeo(new THREE.PlaneGeometry(7.2, 7.2));
+      const pjuPools: THREE.Mesh[] = [];
+      for (const px of [-54, -36, -18, 18, 36, 54]) {
+        const pole = new THREE.Mesh(pjuPoleGeo, poleMat);
+        pole.position.set(px, 1.78, 32.25);
+        const arm = new THREE.Mesh(pjuArmGeo, poleMat);
+        arm.position.set(px, 3.66, 31.72);
+        const bulb = new THREE.Mesh(pjuLampGeo, pjuBulbMat);
+        bulb.position.set(px, 3.6, 31.26);
+        const pPool = new THREE.Mesh(pjuPoolGeo, pjuPoolMat);
+        pPool.rotation.x = -Math.PI / 2;
+        pPool.position.set(px, -0.115, 29.8);
+        pPool.visible = false;
+        pjuPools.push(pPool);
+        sceneryGroup.add(pole, arm, bulb, pPool);
+      }
+
+      // Authentic School Zone Surroundings: Halte Sekolah, Warung Jajanan & ZoSS Warning Signs
+      const signYellowMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4, metalness: 0.05 }),
+      );
+      const signRimMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 }),
+      );
+      const zossSignPostGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 2.35, 8));
+      const zossDiamondGeo = trackGeo(new THREE.BoxGeometry(0.68, 0.68, 0.06));
+      for (const [sx, sz, rotY] of [
+        [-11.5, 23.75, 0],
+        [12.5, 31.85, Math.PI],
+      ] as const) {
+        const post = new THREE.Mesh(zossSignPostGeo, poleMat);
+        post.position.set(sx, 1.05, sz);
+        const board = new THREE.Mesh(zossDiamondGeo, signYellowMat);
+        board.position.set(sx, 2.18, sz);
+        board.rotation.set(0, rotY, Math.PI / 4);
+        const icon = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.26, 0.32, 0.08)), signRimMat);
+        icon.position.set(sx, 2.18, sz);
+        icon.rotation.y = rotY;
+        sceneryGroup.add(post, board, icon);
+      }
+
+      // Halte Sekolah (School Bus & Pickup Shelter on North Sidewalk)
+      const halteGroup = new THREE.Group();
+      const halteRoofMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.1 }),
+      );
+      const halteBenchMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x9a6538, roughness: 0.55 }),
+      );
+      const halteWallMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xf4ede0, roughness: 0.55 }),
+      );
+      const halteBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.8, 1.7, 0.14)), halteWallMat);
+      halteBack.position.set(0, 0.85, -0.55);
+      const halteRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.2, 0.14, 1.55)), halteRoofMat);
+      halteRoof.position.set(0, 1.98, 0.05);
+      halteRoof.rotation.x = 0.08;
+      for (const hx of [-1.7, 1.7]) {
+        const hPost = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 2.0, 8)), poleMat);
+        hPost.position.set(hx, 1.0, 0.6);
+        halteGroup.add(hPost);
+      }
+      const hBench = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.8, 0.12, 0.55)), halteBenchMat);
+      hBench.position.set(0, 0.45, -0.15);
+      const halteLamp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.1, 0.07, 0.14)), pjuBulbMat);
+      halteLamp.position.set(0, 1.88, 0.15);
+      halteGroup.add(halteBack, halteRoof, hBench, halteLamp);
+      halteGroup.position.set(-14.5, -0.08, 23.6);
+      sceneryGroup.add(halteGroup);
+
+      // Warung / Kios Jajanan & Tenda PKL Depan Sekolah (South Sidewalk)
+      const warungConfigs = [
+        { x: 11.5, z: 33.4, awningCol: 0xe8634a, wallCol: 0xf4ede0 },
+        { x: -16.5, z: 33.5, awningCol: 0x2563eb, wallCol: 0xefe7d6 },
+      ];
+      for (const wc of warungConfigs) {
+        const wg = new THREE.Group();
+        const wMat = trackMat(new THREE.MeshStandardMaterial({ color: wc.wallCol, roughness: 0.6 }));
+        const aMat = trackMat(new THREE.MeshStandardMaterial({ color: wc.awningCol, roughness: 0.52 }));
+        const base = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 2.1, 2.2)), wMat);
+        base.position.set(0, 1.05, 0);
+        base.castShadow = true;
+        const awning = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.9, 0.12, 1.4)), aMat);
+        awning.position.set(0, 2.0, -1.45);
+        awning.rotation.x = 0.25;
+        const counter = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 0.82, 0.65)), halteBenchMat);
+        counter.position.set(0, 0.41, -1.35);
+        const wLamp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.16, 0.24)), pjuBulbMat);
+        wLamp.position.set(0, 1.82, -1.35);
+        wg.add(base, awning, counter, wLamp);
+        wg.position.set(wc.x, -0.15, wc.z);
+        sceneryGroup.add(wg);
+      }
+
+      // Daytime Waiting Students / Parents near Halte & Warung
+      const pedGroup = new THREE.Group();
+      const pedPalette = [0xe8634a, 0x2563eb, 0x16a34a, 0xf59e0b];
+      for (const [px, pz, pCol] of [
+        [-13.8, 23.95, pedPalette[0]],
+        [-15.1, 23.95, pedPalette[1]],
+        [10.8, 32.0, pedPalette[2]],
+        [12.1, 32.0, pedPalette[3]],
+      ] as const) {
+        const pg = new THREE.Group();
+        const shirtM = trackMat(new THREE.MeshStandardMaterial({ color: pCol, roughness: 0.48 }));
+        const legM = trackMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55 }));
+        const headM = trackMat(new THREE.MeshStandardMaterial({ color: 0xf6c95b, roughness: 0.4 }));
+        const legs = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.34, 0.52, 0.22)), legM);
+        legs.position.set(0, 0.26, 0);
+        const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.52, 0.24)), shirtM);
+        torso.position.set(0, 0.78, 0);
+        const head = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.16, 0.28, 10)), headM);
+        head.position.set(0, 1.18, 0);
+        pg.add(legs, torso, head);
+        pg.position.set(px, -0.08, pz);
+        pedGroup.add(pg);
+      }
+      sceneryGroup.add(pedGroup);
+
+      // Passing Vehicles on Jalan Raya Utama (School Bus, Cars, Angkot & Motorcycles with glowing night lights + forward beams)
+      const carHeadMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xfffce8,
+          emissive: 0xffe89e,
+          emissiveIntensity: 0,
+          roughness: 0.18,
+          toneMapped: false,
+        }),
+      );
+      const carTailMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xdc2626,
+          emissive: 0xff2e24,
+          emissiveIntensity: 0,
+          roughness: 0.25,
+          toneMapped: false,
+        }),
+      );
+      const tireMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.85 }));
+      const carGlassMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x89b4d8, roughness: 0.22, metalness: 0.25 }),
+      );
+      const wheelGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 0.16, 12));
+      const motoWheelGeo = trackGeo(new THREE.CylinderGeometry(0.22, 0.22, 0.1, 10));
+      const beamPlaneGeo = trackGeo(new THREE.PlaneGeometry(5.8, 2.3));
+      const motoBeamGeo = trackGeo(new THREE.PlaneGeometry(4.2, 1.35));
+      const roadVehicles: { group: THREE.Group; speed: number; dir: 1 | -1 }[] = [];
+      const vehicleBeams: THREE.Mesh[] = [];
+      const vehicleSpecs: {
+        x: number;
+        laneZ: number;
+        dir: 1 | -1;
+        speed: number;
+        color: number;
+        kind: 'bus' | 'car' | 'moto';
+      }[] = [
+        { x: -72, laneZ: 29.4, dir: 1, speed: 6.4, color: 0xf59e0b, kind: 'bus' },
+        { x: -18, laneZ: 29.4, dir: 1, speed: 8.2, color: 0x2563eb, kind: 'car' },
+        { x: 46, laneZ: 29.4, dir: 1, speed: 7.4, color: 0x10b981, kind: 'car' },
+        { x: -45, laneZ: 28.6, dir: 1, speed: 10.6, color: 0xe11d48, kind: 'moto' },
+        { x: 18, laneZ: 28.6, dir: 1, speed: 11.2, color: 0x0f172a, kind: 'moto' },
+        { x: 64, laneZ: 25.8, dir: -1, speed: 8.6, color: 0xdc2626, kind: 'car' },
+        { x: 8, laneZ: 25.8, dir: -1, speed: 7.1, color: 0xf8fafc, kind: 'car' },
+        { x: -58, laneZ: 25.8, dir: -1, speed: 7.9, color: 0x0ea5e9, kind: 'car' },
+        { x: 35, laneZ: 26.6, dir: -1, speed: 10.9, color: 0x1d4ed8, kind: 'moto' },
+        { x: -28, laneZ: 26.6, dir: -1, speed: 10.2, color: 0x16a34a, kind: 'moto' },
+      ];
+      for (const vs of vehicleSpecs) {
+        const vg = new THREE.Group();
+        const bodyMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: vs.color, roughness: 0.4, metalness: 0.08 }),
+        );
+        if (vs.kind === 'moto') {
+          for (const wx of [-0.46, 0.46]) {
+            const mw = new THREE.Mesh(motoWheelGeo, tireMat);
+            mw.rotation.x = Math.PI / 2;
+            mw.position.set(wx, 0.22, 0);
+            vg.add(mw);
+          }
+          const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.05, 0.34, 0.28)), bodyMat);
+          frame.position.set(0, 0.42, 0);
+          const riderShirt = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(0.32, 0.48, 0.36)),
+            trackMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5 })),
+          );
+          riderShirt.position.set(-0.08, 0.84, 0);
+          const helmet = new THREE.Mesh(
+            trackGeo(new THREE.SphereGeometry(0.18, 10, 8)),
+            trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 })),
+          );
+          helmet.position.set(-0.04, 1.2, 0);
+          const mHead = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.14, 0.14)), carHeadMat);
+          mHead.position.set(0.54, 0.58, 0);
+          const mTail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.1, 0.14)), carTailMat);
+          mTail.position.set(-0.55, 0.52, 0);
+          const mBeam = new THREE.Mesh(motoBeamGeo, carBeamMat);
+          mBeam.rotation.x = -Math.PI / 2;
+          mBeam.position.set(2.6, 0.03, 0);
+          mBeam.visible = false;
+          vehicleBeams.push(mBeam);
+          vg.add(frame, riderShirt, helmet, mHead, mTail, mBeam);
+        } else {
+          const isBus = vs.kind === 'bus';
+          const len = isBus ? 4.4 : 2.75;
+          const bodyH = isBus ? 1.15 : 0.62;
+          const bodyW = isBus ? 1.52 : 1.34;
+          const chassis = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(len, bodyH, bodyW)), bodyMat);
+          chassis.position.set(0, bodyH / 2 + 0.24, 0);
+          chassis.castShadow = true;
+          vg.add(chassis);
+
+          if (!isBus) {
+            const cabin = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(len * 0.56, 0.52, bodyW * 0.88)),
+              carGlassMat,
+            );
+            cabin.position.set(-0.08, bodyH + 0.48, 0);
+            vg.add(cabin);
+          } else {
+            const busWin = new THREE.Mesh(
+              trackGeo(new THREE.BoxGeometry(len * 0.86, 0.42, bodyW + 0.03)),
+              carGlassMat,
+            );
+            busWin.position.set(0, bodyH * 0.72 + 0.24, 0);
+            vg.add(busWin);
+          }
+
+          const wxOff = len * 0.31;
+          const wzOff = bodyW * 0.48;
+          for (const [wx, wz] of [
+            [-wxOff, -wzOff],
+            [-wxOff, wzOff],
+            [wxOff, -wzOff],
+            [wxOff, wzOff],
+          ]) {
+            const wMesh = new THREE.Mesh(wheelGeo, tireMat);
+            wMesh.rotation.x = Math.PI / 2;
+            wMesh.position.set(wx, 0.28, wz);
+            vg.add(wMesh);
+          }
+
+          // Front headlights (+X local) & Rear taillights (-X local) + Forward Asphalt Light Beam
+          const hlGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.18, 0.24));
+          for (const lz of [-bodyW * 0.33, bodyW * 0.33]) {
+            const hl = new THREE.Mesh(hlGeo, carHeadMat);
+            hl.position.set(len / 2 + 0.03, 0.52, lz);
+            const tl = new THREE.Mesh(hlGeo, carTailMat);
+            tl.position.set(-len / 2 - 0.03, 0.52, lz);
+            vg.add(hl, tl);
+          }
+          const beam = new THREE.Mesh(beamPlaneGeo, carBeamMat);
+          beam.rotation.x = -Math.PI / 2;
+          beam.position.set(len / 2 + 2.85, 0.035, 0);
+          beam.visible = false;
+          vehicleBeams.push(beam);
+          vg.add(beam);
+        }
+
+        vg.position.set(vs.x, -0.13, vs.laneZ);
+        vg.rotation.y = vs.dir === 1 ? 0 : Math.PI;
+        sceneryGroup.add(vg);
+        roadVehicles.push({ group: vg, speed: vs.speed, dir: vs.dir });
+      }
+
+      // 2) Kecamatan Horizon Background: Terraced Rice Fields (Petak Sawah), Countryside Hamlets (Dusun),
+      //    Hilltop Relay Beacon, 360-Degree Layered Foothills, Volcanic Peaks & Forest Groves
+      const dikeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x7b6a4a, roughness: 0.9 }));
+      const paddyMats = [
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x62a845, roughness: 0.86 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x84b946, roughness: 0.84 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xc2b64a, roughness: 0.82 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x4fa2bd, roughness: 0.3, metalness: 0.16 })),
+      ];
+      const paddyCoords: Array<[number, number, number, number, number]> = [
+        [-42, -56, 16, 12, 0.06],
+        [-14, -64, 18, 14, -0.09],
+        [18, -62, 17, 13, 0.08],
+        [44, -56, 16, 12, -0.07],
+        [-86, -24, 18, 14, 0.05],
+        [-88, 2, 17, 13, -0.06],
+        [-84, 52, 18, 14, 0.1],
+        [86, -22, 18, 14, -0.05],
+        [88, 4, 17, 13, 0.07],
+        [84, 52, 18, 14, -0.08],
+        [-42, 62, 16, 13, 0.04],
+        [-14, 66, 18, 14, -0.06],
+        [16, 65, 17, 13, 0.05],
+        [42, 62, 16, 13, -0.08],
+        [-44, -88, 18, 14, 0.09],
+        [42, -88, 18, 14, -0.08],
+        [-88, -64, 17, 13, 0.07],
+        [88, -62, 17, 13, -0.07],
+      ];
+      paddyCoords.forEach(([px, pz, pw, pd, rot], idx) => {
+        const pg = new THREE.Group();
+        pg.position.set(px, -0.17, pz);
+        pg.rotation.y = rot;
+        const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(pw, 0.14, pd)), dikeMat);
+        const fill1 = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(pw * 0.45, 0.16, pd * 0.86)),
+          paddyMats[idx % paddyMats.length],
+        );
+        fill1.position.set(-pw * 0.24, 0.01, 0);
+        const fill2 = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(pw * 0.45, 0.16, pd * 0.86)),
+          paddyMats[(idx + 1) % paddyMats.length],
+        );
+        fill2.position.set(pw * 0.24, 0.01, 0);
+        pg.add(frame, fill1, fill2);
+        sceneryGroup.add(pg);
+      });
+
+      // Distant Dusun Hamlet Clusters with Night Windows
+      const hutWallMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf2e9d8, roughness: 0.72 }));
+      const dusunPadMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xa89f8d, roughness: 0.86 }));
+      const dusunWinMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x38546e,
+          emissive: 0xffc864,
+          emissiveIntensity: 0,
+          roughness: 0.25,
+        }),
+      );
+      const hutRoofMats = [
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xc25438, roughness: 0.54 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x9b4b2f, roughness: 0.56 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b6e9c, roughness: 0.52 })),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x2f7d4b, roughness: 0.52 })),
+      ];
+      const hamletSpots: Array<[number, number, number]> = [
+        [-48, -44, 0.18],
+        [48, -44, -0.35],
+        [-82, 12, 0.14],
+        [82, -8, -0.22],
+        [-36, 82, 0.22],
+        [38, 82, -0.18],
+        [-18, -86, 0.1],
+        [24, -88, -0.24],
+      ];
+      const hutPadGeo = trackGeo(new THREE.BoxGeometry(9.5, 0.1, 8.5));
+      const hutBodyGeo = trackGeo(new THREE.BoxGeometry(2.4, 1.3, 2.0));
+      const hutRoofGeo = trackGeo(new THREE.ConeGeometry(1.85, 0.95, 4));
+      const hutWinGeo = trackGeo(new THREE.BoxGeometry(0.7, 0.42, 2.08));
+      hamletSpots.forEach(([hx, hz, rot], hi) => {
+        const hg = new THREE.Group();
+        hg.position.set(hx, -0.18, hz);
+        hg.rotation.y = rot;
+        const pad = new THREE.Mesh(hutPadGeo, dusunPadMat);
+        hg.add(pad);
+        for (let k = 0; k < 4; k++) {
+          const ox = k % 2 === 0 ? -2.2 : 2.2;
+          const oz = k < 2 ? -2.0 : 2.0;
+          const body = new THREE.Mesh(hutBodyGeo, hutWallMat);
+          body.position.set(ox, 0.68, oz);
+          const roof = new THREE.Mesh(hutRoofGeo, hutRoofMats[(hi + k) % hutRoofMats.length]);
+          roof.rotation.y = Math.PI / 4;
+          roof.position.set(ox, 1.75, oz);
+          const hWin = new THREE.Mesh(hutWinGeo, dusunWinMat);
+          hWin.position.set(ox, 0.72, oz);
+          hg.add(body, roof, hWin);
+        }
+        sceneryGroup.add(hg);
+      });
+
+      // Hilltop Relay Tower with Blinking Red Aviation Beacon
+      const relayBeaconMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xff3b30,
+          emissive: 0xff2a1f,
+          emissiveIntensity: 1.5,
+          toneMapped: false,
+        }),
+      );
+      const relayGroup = new THREE.Group();
+      relayGroup.position.set(-78, 0, -68);
+      const relayMound = new THREE.Mesh(
+        trackGeo(new THREE.ConeGeometry(11, 4.5, 7)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b7b3e, roughness: 0.88 })),
+      );
+      relayMound.position.y = 2.0;
+      const relayMast = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.18, 0.55, 11.5, 6)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xdbe3ec, roughness: 0.45, metalness: 0.4 })),
+      );
+      relayMast.position.y = 9.2;
+      const relayBeacon = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.45, 10, 8)), relayBeaconMat);
+      relayBeacon.position.y = 15.1;
+      relayGroup.add(relayMound, relayMast, relayBeacon);
+      sceneryGroup.add(relayGroup);
+
+      // 360-Degree Layered Rolling Foothills & Tall Atmospheric Mountain Peaks (matching Kecamatan)
+      const foothillBaseHex = [0x3f7f43, 0x36723c, 0x4b8c4a];
+      const mountainBaseHex = [0x436f6c, 0x4d7b7f, 0x5b8994];
+      const foothillMats = foothillBaseHex.map((hex) =>
+        trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.88 })),
+      );
+      const mountainMats = mountainBaseHex.map((hex) =>
+        trackMat(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.9 })),
+      );
+      const summitMistMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9ebf4, roughness: 0.85 }));
+
+      // Inner Foothill Ring (r = 90..118, leaves clear passes along E-W highway & N-S crossroads)
+      for (let i = 0; i < 24; i++) {
+        const ang = (i / 24) * Math.PI * 2 + 0.14;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        const xApprox = cos * 100;
+        const zApprox = sin * 100;
+        if (Math.abs(zApprox - 27.6) < 12 || Math.abs(Math.abs(xApprox) - 64) < 12) continue;
+
+        const dist = 92 + ((i * 19) % 24);
+        const radius = 14 + ((i * 7) % 10);
+        const height = 5.5 + ((i * 11) % 6);
+        const hill = new THREE.Mesh(
+          trackGeo(new THREE.ConeGeometry(radius, height, 7)),
+          foothillMats[i % foothillMats.length],
+        );
+        hill.position.set(cos * dist, height * 0.45 - 0.3, sin * dist);
+        hill.rotation.y = i * 0.6;
+        sceneryGroup.add(hill);
+      }
+
+      // Outer Tall Mountain & Volcanic Ridge Ring (r = 128..178)
+      for (let i = 0; i < 24; i++) {
+        const ang = (i / 24) * Math.PI * 2 + 0.08;
+        const dist = 128 + ((i * 23) % 36);
+        const radius = 24 + ((i * 13) % 16);
+        const height = 16 + ((i * 17) % 15);
+        const peak = new THREE.Mesh(
+          trackGeo(new THREE.ConeGeometry(radius, height, 7)),
+          mountainMats[i % mountainMats.length],
+        );
+        peak.position.set(Math.cos(ang) * dist, height * 0.45 - 0.4, Math.sin(ang) * dist);
+        peak.rotation.y = i * 0.9;
+        sceneryGroup.add(peak);
+
+        if (height >= 24) {
+          const mistCap = new THREE.Mesh(
+            trackGeo(new THREE.ConeGeometry(radius * 0.32, height * 0.3, 7)),
+            summitMistMat,
+          );
+          mistCap.position.set(
+            peak.position.x,
+            peak.position.y + height * 0.35 + 0.05,
+            peak.position.z,
+          );
+          mistCap.rotation.y = peak.rotation.y;
+          sceneryGroup.add(mistCap);
+        }
+      }
+
+      // 3) Outer Neighborhood Houses with Porch, Doors, Stone Skirting & Fence (strictly outside campus plate)
+      const cottageWallPalettes = [0xf6f0e4, 0xe8efe5, 0xf7e7dc, 0xe6eef6];
+      const cottageBaseMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x8b7e6d, roughness: 0.78 }),
+      );
+      const cottageDoorMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x6e472b, roughness: 0.6 }),
+      );
+      const cottageRoofMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xb9583c, roughness: 0.65 }),
+      );
+      const cottageRoofBlueMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x456b8c, roughness: 0.65 }),
+      );
+      const cottageWinMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x334155,
+          emissive: 0xffc66a,
+          emissiveIntensity: 0,
+          roughness: 0.3,
+        }),
+      );
+      const cottageSpecs = [
+        { x: -46, z: 14, rot: 0.15, blue: false, pal: 0 },
+        { x: -48, z: -8, rot: -0.2, blue: true, pal: 1 },
+        { x: 46, z: 12, rot: -0.15, blue: true, pal: 2 },
+        { x: 48, z: -12, rot: 0.22, blue: false, pal: 3 },
+        { x: -34, z: -33, rot: 0.08, blue: false, pal: 1 },
+        { x: 28, z: -34, rot: -0.1, blue: true, pal: 0 },
+        { x: -42, z: 42, rot: 0.05, blue: true, pal: 2 },
+        { x: 24, z: 44, rot: -0.08, blue: false, pal: 3 },
+      ];
+      const houseBaseGeo = trackGeo(new THREE.BoxGeometry(4.5, 0.45, 3.7));
+      const houseBodyGeo = trackGeo(new THREE.BoxGeometry(4.4, 2.15, 3.6));
+      const houseRoofGeo = trackGeo(new THREE.ConeGeometry(3.45, 1.85, 4));
+      const houseWinGeo = trackGeo(new THREE.BoxGeometry(0.82, 0.72, 0.1));
+      const houseDoorGeo = trackGeo(new THREE.BoxGeometry(0.76, 1.5, 0.1));
+      const porchRoofGeo = trackGeo(new THREE.BoxGeometry(2.6, 0.1, 1.05));
+      for (const cs of cottageSpecs) {
+        const hg = new THREE.Group();
+        const wallMat = trackMat(
+          new THREE.MeshStandardMaterial({ color: cottageWallPalettes[cs.pal], roughness: 0.62 }),
+        );
+        const plinth = new THREE.Mesh(houseBaseGeo, cottageBaseMat);
+        plinth.position.set(0, 0.225, 0);
+        const body = new THREE.Mesh(houseBodyGeo, wallMat);
+        body.position.set(0, 1.52, 0);
+        body.castShadow = true;
+        const roof = new THREE.Mesh(houseRoofGeo, cs.blue ? cottageRoofBlueMat : cottageRoofMat);
+        roof.position.set(0, 3.48, 0);
+        roof.rotation.y = Math.PI / 4;
+        const porch = new THREE.Mesh(porchRoofGeo, cs.blue ? cottageRoofBlueMat : cottageRoofMat);
+        porch.position.set(0, 1.98, 2.25);
+        porch.rotation.x = 0.15;
+        const door = new THREE.Mesh(houseDoorGeo, cottageDoorMat);
+        door.position.set(0, 0.96, 1.82);
+        const winL = new THREE.Mesh(houseWinGeo, cottageWinMat);
+        winL.position.set(-1.3, 1.48, 1.82);
+        const winR = new THREE.Mesh(houseWinGeo, cottageWinMat);
+        winR.position.set(1.3, 1.48, 1.82);
+        hg.add(plinth, body, roof, porch, door, winL, winR);
+        hg.position.set(cs.x, -0.22, cs.z);
+        hg.rotation.y = cs.rot;
+        sceneryGroup.add(hg);
+      }
+
+      // Instanced Countryside Forest Groves Across Outer Valley & Foothills (matching Kecamatan 4-tone foliage)
+      const outerTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.28, 1.15, 6));
+      const outerCrownGeo = trackGeo(new THREE.DodecahedronGeometry(0.95, 0));
+      const outerTrunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x6b4428, roughness: 0.9 }));
+      const outerCrownMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 }));
+      const outerTreeCoords: [number, number, number][] = [];
+      for (let tx = -78; tx <= 78; tx += 11) {
+        if (Math.abs(tx) > 8 && Math.abs(Math.abs(tx) - 64) > 5) {
+          outerTreeCoords.push([tx, 34.4, 1.0 + (Math.abs(tx) % 3) * 0.14]);
+        }
+        if (Math.abs(tx) > 36 && Math.abs(Math.abs(tx) - 64) > 5) {
+          outerTreeCoords.push([tx, 22.3, 0.95 + (Math.abs(tx) % 2) * 0.18]);
+        }
+      }
+      for (let i = 0; i < 250; i++) {
+        const ang = i * 2.3999632;
+        const rad = 52 + ((i * 29) % 58);
+        const tx = Math.cos(ang) * rad;
+        const tz = Math.sin(ang) * rad;
+        if (tx > -39 && tx < 37 && tz > -26 && tz < 35) continue;
+        if (tz > 20.5 && tz < 35.5) continue;
+        if (Math.abs(Math.abs(tx) - 64) < 5.2) continue;
+        outerTreeCoords.push([tx, tz, 0.95 + ((i * 7) % 38) / 100]);
+        if (outerTreeCoords.length >= 210) break;
+      }
+      const trunkInst = new THREE.InstancedMesh(outerTrunkGeo, outerTrunkMat, outerTreeCoords.length);
+      const crownInst = new THREE.InstancedMesh(outerCrownGeo, outerCrownMat, outerTreeCoords.length);
+      const treePalette = [
+        new THREE.Color(0x2d7a3c),
+        new THREE.Color(0x3a8f49),
+        new THREE.Color(0x256934),
+        new THREE.Color(0x4b9b4b),
+      ];
+      outerTreeCoords.forEach(([tx, tz, sc], idx) => {
+        dummyObj.position.set(tx, 0.4 * sc - 0.18, tz);
+        dummyObj.rotation.set(0, idx * 0.9, 0);
+        dummyObj.scale.set(sc, sc, sc);
+        dummyObj.updateMatrix();
+        trunkInst.setMatrixAt(idx, dummyObj.matrix);
+
+        dummyObj.position.set(tx, 1.45 * sc - 0.18, tz);
+        dummyObj.scale.set(sc * 1.15, sc * 1.35, sc * 1.15);
+        dummyObj.updateMatrix();
+        crownInst.setMatrixAt(idx, dummyObj.matrix);
+        crownInst.setColorAt(idx, treePalette[idx % treePalette.length]);
+      });
+      trunkInst.instanceMatrix.needsUpdate = true;
+      crownInst.instanceMatrix.needsUpdate = true;
+      if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+      trunkInst.computeBoundingSphere();
+      crownInst.computeBoundingSphere();
+      sceneryGroup.add(trunkInst, crownInst);
+
+      // 4) Drifting Valley Mist Bands ("Kabut") around hills & back horizon during pagi & senja
+      const mistCanvas = document.createElement('canvas');
+      mistCanvas.width = 256;
+      mistCanvas.height = 128;
+      const mistCtx = mistCanvas.getContext('2d')!;
+      const mistGrad = mistCtx.createRadialGradient(128, 64, 10, 128, 64, 122);
+      mistGrad.addColorStop(0, 'rgba(255, 255, 255, 0.62)');
+      mistGrad.addColorStop(0.55, 'rgba(240, 248, 255, 0.25)');
+      mistGrad.addColorStop(1, 'rgba(240, 248, 255, 0)');
+      mistCtx.fillStyle = mistGrad;
+      mistCtx.fillRect(0, 0, 256, 128);
+      const mistTex = new THREE.CanvasTexture(mistCanvas);
+      mistTex.colorSpace = THREE.SRGBColorSpace;
+      const mistMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          map: mistTex,
+          color: 0xfff3e8,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const mistPlaneGeo = trackGeo(new THREE.PlaneGeometry(58, 12));
+      const mistLayers: { mesh: THREE.Mesh; baseX: number; speed: number; phase: number }[] = [];
+      for (const [mx, my, mz, ms, sp, ph, ry] of [
+        [-42, 3.2, -42, 1.1, 0.45, 0.2, 0.18],
+        [8, 4.1, -50, 1.3, -0.35, 1.6, 0],
+        [46, 3.4, -40, 1.05, 0.38, 2.8, -0.18],
+        [-54, 2.5, 6, 0.95, 0.3, 4.1, 0.52],
+        [54, 2.6, 4, 0.95, -0.32, 5.2, -0.52],
+      ] as const) {
+        const mm = new THREE.Mesh(mistPlaneGeo, mistMat);
+        mm.position.set(mx, my, mz);
+        mm.rotation.y = ry;
+        mm.scale.setScalar(ms);
+        sceneryGroup.add(mm);
+        mistLayers.push({ mesh: mm, baseX: mx, speed: sp, phase: ph });
+      }
 
       // Reusable LEGO edge & plastic-brick material cache
       const edgeMat = new THREE.LineBasicMaterial({
@@ -1163,6 +2246,64 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           ctx.fillRect(0, 462, 512, 18);
           ctx.fillStyle = '#cc3232';
           ctx.fillRect(0, 480, 512, 32);
+        } else if (uniform === 'penjaga') {
+          // Dark emerald work polo / seragam penjaga sekolah with collar, utility belt & leaf badge
+          ctx.fillStyle = '#f6cf1a';
+          ctx.beginPath();
+          ctx.moveTo(208, 0);
+          ctx.lineTo(256, 62);
+          ctx.lineTo(304, 0);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.strokeStyle = '#1b4737';
+          ctx.lineWidth = 8;
+          ctx.beginPath();
+          ctx.moveTo(164, 0);
+          ctx.lineTo(222, 82);
+          ctx.lineTo(256, 62);
+          ctx.lineTo(290, 82);
+          ctx.lineTo(348, 0);
+          ctx.stroke();
+
+          ctx.fillStyle = '#235947';
+          ctx.fillRect(236, 62, 40, 128);
+          ctx.fillStyle = '#e5e7eb';
+          for (const by of [98, 134, 168]) {
+            ctx.beginPath();
+            ctx.arc(256, by, 7, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Reflective safety/work stripe accents on chest
+          ctx.fillStyle = '#c8e6c9';
+          ctx.fillRect(0, 290, 512, 22);
+          ctx.fillStyle = '#81c784';
+          ctx.fillRect(0, 312, 512, 10);
+
+          // Chest pocket + nameplate
+          ctx.fillStyle = '#225845';
+          ctx.fillRect(326, 152, 112, 108);
+          ctx.strokeStyle = '#153b2e';
+          ctx.lineWidth = 5;
+          ctx.strokeRect(326, 152, 112, 108);
+          ctx.fillStyle = '#f5b731';
+          ctx.beginPath();
+          ctx.arc(124, 178, 28, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1b4737';
+          ctx.beginPath();
+          ctx.ellipse(124, 178, 11, 18, 0.35, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Utility leather belt & tool pouch
+          ctx.fillStyle = '#3b2618';
+          ctx.fillRect(0, 444, 512, 68);
+          ctx.fillStyle = '#d9aa38';
+          ctx.fillRect(216, 448, 80, 58);
+          ctx.fillStyle = '#5c3c24';
+          drawRoundedRect(ctx, 56, 424, 92, 74, 10);
+          ctx.fill();
         } else {
           // SD Merah-Putih Student Shirt details over crisp white brick
           ctx.fillStyle = '#c42924';
@@ -1316,6 +2457,89 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
 
       const boxGeoCache = new Map<string, THREE.BoxGeometry>();
       const edgesGeoCache = new Map<string, THREE.EdgesGeometry>();
+      const paverGeoCache = new Map<string, THREE.BoxGeometry>();
+
+      const walkwayPaverTex = (() => {
+        const c = document.createElement('canvas');
+        c.width = 512;
+        c.height = 512;
+        const ctx = c.getContext('2d')!;
+        // Mortar joint base
+        ctx.fillStyle = '#978d7b';
+        ctx.fillRect(0, 0, 512, 512);
+
+        const cols = 8;
+        const rows = 16;
+        const tileW = 512 / cols;
+        const tileH = 512 / rows;
+        const shades = ['#d5cbb7', '#cbc0aa', '#d1c7b2', '#c3b8a2', '#d8ceba'];
+
+        for (let r = 0; r < rows; r++) {
+          const offset = r % 2 === 1 ? tileW * 0.5 : 0;
+          for (let col = -1; col <= cols; col++) {
+            const x = col * tileW + offset;
+            const y = r * tileH;
+            const seed = Math.abs((r * 31 + col * 17) % shades.length);
+            ctx.fillStyle = shades[seed];
+            ctx.fillRect(x + 2, y + 2, tileW - 4, tileH - 4);
+            // Subtle top-left bevel highlight
+            ctx.fillStyle = 'rgba(255, 252, 244, 0.28)';
+            ctx.fillRect(x + 2, y + 2, tileW - 4, 2);
+            ctx.fillRect(x + 2, y + 2, 2, tileH - 4);
+            // Subtle bottom-right shadow bevel
+            ctx.fillStyle = 'rgba(72, 62, 48, 0.16)';
+            ctx.fillRect(x + 2, y + tileH - 4, tileW - 4, 2);
+          }
+        }
+        // Fine mineral speckle grain
+        ctx.fillStyle = 'rgba(92, 82, 66, 0.08)';
+        for (let i = 0; i < 420; i++) {
+          const sx = ((i * 73) % 508) + 2;
+          const sy = ((i * 139) % 508) + 2;
+          ctx.fillRect(sx, sy, 2, 2);
+        }
+
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+        tex.needsUpdate = true;
+        return tex;
+      })();
+
+      const walkwayPaverMat = new THREE.MeshStandardMaterial({
+        map: walkwayPaverTex,
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+
+      const getPaverBoxGeo = (w: number, h: number, d: number) => {
+        const key = `paver_${w.toFixed(2)}_${h.toFixed(2)}_${d.toFixed(2)}`;
+        let geo = paverGeoCache.get(key);
+        if (!geo) {
+          geo = new THREE.BoxGeometry(w, h, d);
+          const pos = geo.attributes.position;
+          const norm = geo.attributes.normal;
+          const uv = geo.attributes.uv;
+          const repX = Math.max(1, w / 1.35);
+          const repZ = Math.max(1, d / 1.35);
+          for (let i = 0; i < pos.count; i++) {
+            const ny = norm.getY(i);
+            if (Math.abs(ny) > 0.5) {
+              uv.setXY(
+                i,
+                (pos.getX(i) / Math.max(0.1, w) + 0.5) * repX,
+                (pos.getZ(i) / Math.max(0.1, d) + 0.5) * repZ,
+              );
+            }
+          }
+          uv.needsUpdate = true;
+          paverGeoCache.set(key, geo);
+        }
+        return geo;
+      };
+
       const getBoxGeo = (w: number, h: number, d: number) => {
         const key = `${w.toFixed(3)}_${h.toFixed(3)}_${d.toFixed(3)}`;
         let geo = boxGeoCache.get(key);
@@ -1389,7 +2613,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         ridgeHex: string,
         peakHeight = 1.25,
       ) => {
-        const overhang = 0.44;
+        const overhang = 0.5;
         const rw = w + overhang;
         const rd = d + overhang;
         const shape = new THREE.Shape();
@@ -1404,7 +2628,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         });
         geo.translate(0, 0, -rd / 2);
 
-        const rMat = makeRoofMat(roofHex, 0.45);
+        const rMat = makeRoofMat(roofHex, 0.46);
         const rEdgeMat = new THREE.LineBasicMaterial({
           color: 0x262320,
           transparent: true,
@@ -1420,9 +2644,43 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         parent.add(mesh);
         roofMeshes.push(mesh);
 
+        // Cream eave fascia boards along lower left & right edges + front/back gable trim
+        const fasciaMat = makeRoofMat('#f3ede0', 0.45);
+        for (const side of [-1, 1]) {
+          const eaveFascia = new THREE.Mesh(getBoxGeo(0.08, 0.1, rd + 0.04), fasciaMat);
+          eaveFascia.position.set(side * (rw / 2 - 0.02), baseY + 0.02, 0);
+          parent.add(eaveFascia);
+          roofMeshes.push(eaveFascia);
+        }
+
+        // Stepped ceramic tile battens / ribs along both slopes for rich roof texture
+        const slopeLen = Math.hypot(rw / 2, peakHeight);
+        const slopeAngle = Math.atan2(peakHeight, rw / 2);
+        const battenMat = makeRoofMat(ridgeHex, 0.48);
+        for (const side of [-1, 1]) {
+          // Gable bargeboard strips on front & back faces
+          for (const gz of [-rd / 2 - 0.015, rd / 2 + 0.015]) {
+            const barge = new THREE.Mesh(getBoxGeo(slopeLen + 0.06, 0.09, 0.06), fasciaMat);
+            barge.position.set(side * (rw / 4), baseY + peakHeight * 0.5 + 0.02, gz);
+            barge.rotation.z = -side * slopeAngle;
+            parent.add(barge);
+            roofMeshes.push(barge);
+          }
+          // 3 horizontal roof tile course ribs per slope
+          for (const frac of [0.24, 0.52, 0.78]) {
+            const rx = side * (rw / 2) * (1 - frac);
+            const ry = baseY + peakHeight * frac + 0.025;
+            const rib = new THREE.Mesh(getBoxGeo(0.11, 0.055, rd + 0.02), battenMat);
+            rib.position.set(rx, ry, 0);
+            rib.rotation.z = -side * slopeAngle;
+            parent.add(rib);
+            roofMeshes.push(rib);
+          }
+        }
+
         const ridgeMat = makeRoofMat(ridgeHex, 0.45);
         const ridge = new THREE.Mesh(
-          new THREE.BoxGeometry(0.28, 0.16, rd + 0.08),
+          getBoxGeo(0.3, 0.17, rd + 0.1),
           ridgeMat,
         );
         ridge.position.set(0, baseY + peakHeight, 0);
@@ -1436,13 +2694,59 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           studCount,
           0,
           0,
-          baseY + peakHeight + 0.08,
+          baseY + peakHeight + 0.085,
           -rd / 2 + 0.35,
           (rd - 0.7) / Math.max(1, studCount - 1),
           ridgeHex,
           true,
         );
       };
+
+      // Recessed multi-pane framed school window (preserves night-glow windowMat)
+      function buildFramedWindow(
+        parent: THREE.Group,
+        winW: number,
+        winH: number,
+        wallT: number,
+        cx: number,
+        cy: number,
+        cz: number,
+        orient: 'z' | 'x' = 'z',
+        frameColor = '#4e3b2c',
+        sillColor = '#d6cebe',
+      ) {
+        const wg = new THREE.Group();
+        wg.position.set(cx, cy, cz);
+        if (orient === 'x') {
+          wg.rotation.y = Math.PI / 2;
+        }
+
+        // Recessed luminous glass pane (shares windowMat for evening/night lighting)
+        const glass = new THREE.Mesh(getBoxGeo(winW, winH, wallT + 0.02), windowMat);
+        wg.add(glass);
+
+        // Outer timber/slate perimeter casing
+        const frameT = 0.065;
+        const frameD = wallT + 0.07;
+        addBox(wg, frameT, winH + frameT, frameD, frameColor, -winW / 2 - frameT * 0.35, -(winH + frameT) / 2, 0, false, 0.45);
+        addBox(wg, frameT, winH + frameT, frameD, frameColor, winW / 2 + frameT * 0.35, -(winH + frameT) / 2, 0, false, 0.45);
+        addBox(wg, winW + frameT * 1.7, frameT, frameD, frameColor, 0, winH / 2 - frameT * 0.15, 0, false, 0.45);
+        addBox(wg, winW + frameT * 1.7, frameT, frameD, frameColor, 0, -winH / 2 - frameT * 0.85, 0, false, 0.45);
+
+        // Projecting stone window sill & upper lintel trim
+        addBox(wg, winW + 0.22, 0.075, wallT + 0.2, sillColor, 0, -winH / 2 - 0.11, 0.02, false, 0.52);
+        addBox(wg, winW + 0.18, 0.07, wallT + 0.15, '#f6f1e6', 0, winH / 2 + 0.03, 0.015, false, 0.48);
+
+        // Interior muntin crossbars (1 horizontal transom + 1 or 2 vertical mullions)
+        const muntinD = wallT + 0.05;
+        addBox(wg, winW, 0.036, muntinD, frameColor, 0, 0.08, 0, false, 0.45);
+        const vBars = winW >= 1.15 ? [-winW / 6, winW / 6] : [0];
+        for (const vx of vBars) {
+          addBox(wg, 0.036, winH, muntinD, frameColor, vx, -winH / 2, 0, false, 0.45);
+        }
+
+        parent.add(wg);
+      }
 
       // Real LEGO Door Frame + Hinged Open Door Leaf + Brass Handle
       function addSchoolDoor(
@@ -1490,34 +2794,127 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         wallColor = '#e3dac7',
         doorW = 1.45,
         isDoubleDoor = false,
+        options?: { skipSideWindows?: boolean; hasCanopy?: boolean },
       ) {
-        addBox(g, w, 0.14, d, floorColor, 0, 0, 0, true, 0.52);
+        const hasCanopy = options?.hasCanopy ?? true;
+        const skipSideWindows = options?.skipSideWindows ?? false;
+
+        // Stepped stone foundation plinth skirt + interior floor slab
+        addBox(g, w + 0.18, 0.14, d + 0.18, '#8d8578', 0, 0, 0, true, 0.68);
+        addBox(g, w, 0.14, d, floorColor, 0, 0.01, 0, false, 0.52);
+
         const wt = 0.18;
-        // Back, Left, Right walls
-        addBox(g, w, h, wt, wallColor, 0, 0.14, -d / 2 + wt / 2, true, 0.5);
-        addBox(g, wt, h, d, wallColor, -w / 2 + wt / 2, 0.14, 0, true, 0.5);
-        addBox(g, wt, h, d, wallColor, w / 2 - wt / 2, 0.14, 0, true, 0.5);
+        const dadoH = 0.54;
+        const upperH = Math.max(0.8, h - dadoH);
+        const dadoCol = '#a68b72';
+        const trimCol = '#3b6452';
+        const pilasterCol = '#faf6ee';
+        const corniceCol = '#f3ede0';
+
+        // Two-tone stacked walls (warm sandstone dado lower + clean ivory upper + emerald trim band)
+        // Back wall
+        addBox(g, w, dadoH, wt, dadoCol, 0, 0.14, -d / 2 + wt / 2, true, 0.62);
+        addBox(g, w, upperH, wt, wallColor, 0, 0.14 + dadoH, -d / 2 + wt / 2, true, 0.48);
+        addBox(g, w + 0.04, 0.08, 0.06, trimCol, 0, 0.14 + dadoH - 0.04, -d / 2 - 0.015, false, 0.45);
+        addBox(g, w + 0.12, 0.1, wt + 0.08, corniceCol, 0, 0.14 + h - 0.1, -d / 2 + wt / 2, false, 0.48);
+
+        // Left & Right walls
+        addBox(g, wt, dadoH, d, dadoCol, -w / 2 + wt / 2, 0.14, 0, true, 0.62);
+        addBox(g, wt, upperH, d, wallColor, -w / 2 + wt / 2, 0.14 + dadoH, 0, true, 0.48);
+        addBox(g, 0.06, 0.08, d + 0.04, trimCol, -w / 2 - 0.015, 0.14 + dadoH - 0.04, 0, false, 0.45);
+        addBox(g, wt + 0.08, 0.1, d + 0.12, corniceCol, -w / 2 + wt / 2, 0.14 + h - 0.1, 0, false, 0.48);
+
+        addBox(g, wt, dadoH, d, dadoCol, w / 2 - wt / 2, 0.14, 0, true, 0.62);
+        addBox(g, wt, upperH, d, wallColor, w / 2 - wt / 2, 0.14 + dadoH, 0, true, 0.48);
+        addBox(g, 0.06, 0.08, d + 0.04, trimCol, w / 2 + 0.015, 0.14 + dadoH - 0.04, 0, false, 0.45);
+        addBox(g, wt + 0.08, 0.1, d + 0.12, corniceCol, w / 2 - wt / 2, 0.14 + h - 0.1, 0, false, 0.48);
 
         // Front wall split around real doorway + header beam above door
         const sideW = Math.max(0.5, (w - doorW) / 2);
         const frontZ = d / 2 - wt / 2;
-        addBox(g, sideW, h, wt, wallColor, -w / 2 + sideW / 2, 0.14, frontZ, true, 0.5);
-        addBox(g, sideW, h, wt, wallColor, w / 2 - sideW / 2, 0.14, frontZ, true, 0.5);
+        for (const sx of [-w / 2 + sideW / 2, w / 2 - sideW / 2]) {
+          addBox(g, sideW, dadoH, wt, dadoCol, sx, 0.14, frontZ, true, 0.62);
+          addBox(g, sideW, upperH, wt, wallColor, sx, 0.14 + dadoH, frontZ, true, 0.48);
+          addBox(g, sideW + 0.02, 0.08, 0.06, trimCol, sx, 0.14 + dadoH - 0.04, frontZ + wt / 2 + 0.015, false, 0.45);
+        }
+        addBox(g, w + 0.12, 0.1, wt + 0.08, corniceCol, 0, 0.14 + h - 0.1, frontZ, false, 0.48);
+
+        // Architectural Corner Pilasters + mid-wall pilasters on wider back facades
+        for (const [cx, cz] of [
+          [-w / 2 + 0.12, -d / 2 + 0.12],
+          [w / 2 - 0.12, -d / 2 + 0.12],
+          [-w / 2 + 0.12, d / 2 - 0.12],
+          [w / 2 - 0.12, d / 2 - 0.12],
+        ]) {
+          addBox(g, 0.25, h + 0.02, 0.25, pilasterCol, cx, 0.14, cz, false, 0.46);
+        }
+        if (w >= 6.4) {
+          addBox(g, 0.22, h, 0.22, pilasterCol, 0, 0.14, -d / 2 + 0.1, false, 0.46);
+        }
+
+        // Front entrance columns flanking doorway + welcoming porch step
+        for (const side of [-1, 1]) {
+          addBox(g, 0.18, h - 0.02, 0.26, pilasterCol, side * (doorW / 2 + 0.12), 0.14, frontZ + 0.04, false, 0.46);
+        }
+        addBox(g, doorW + 0.88, 0.12, 0.46, '#cfc5b2', 0, 0.01, d / 2 + 0.22, true, 0.58);
 
         const doorH = Math.min(1.92, h - 0.28);
         const headerH = Math.max(0.22, h - doorH);
-        addBox(g, doorW, headerH, wt, wallColor, 0, 0.14 + doorH, frontZ, true, 0.5);
+        addBox(g, doorW, headerH, wt, wallColor, 0, 0.14 + doorH, frontZ, true, 0.48);
+        addBox(g, doorW + 0.28, 0.09, 0.28, trimCol, 0, 0.14 + doorH - 0.02, frontZ + 0.05, false, 0.45);
+
+        if (hasCanopy) {
+          const canopyY = 0.14 + doorH + 0.03;
+          const canopy = addBox(
+            g,
+            doorW + 0.72,
+            0.09,
+            0.56,
+            '#d9cbb2',
+            0,
+            canopyY,
+            d / 2 + 0.24,
+            true,
+            0.46,
+          );
+          canopy.rotation.x = 0.09;
+          addBox(
+            g,
+            doorW + 0.76,
+            0.045,
+            0.1,
+            trimCol,
+            0,
+            canopyY + 0.03,
+            d / 2 + 0.49,
+            false,
+            0.44,
+          );
+          for (const bx of [-(doorW / 2 + 0.22), doorW / 2 + 0.22]) {
+            addBox(g, 0.08, 0.18, 0.36, trimCol, bx, canopyY - 0.15, d / 2 + 0.14, false, 0.45);
+          }
+        }
 
         // Actual LEGO Door assembly
         addSchoolDoor(g, doorW, doorH, frontZ, isDoubleDoor);
 
-        // Glowing front windows
-        const winW = Math.max(0.42, sideW * 0.48);
-        const lWin = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.65, 0.22), windowMat);
-        lWin.position.set(-w / 2 + sideW / 2, 1.35, frontZ);
-        const rWin = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.65, 0.22), windowMat);
-        rWin.position.set(w / 2 - sideW / 2, 1.35, frontZ);
-        g.add(lWin, rWin);
+        // Framed multi-pane front windows
+        if (sideW >= 0.9) {
+          const winW = Math.min(1.38, Math.max(0.54, sideW * 0.56));
+          for (const wx of [-w / 2 + sideW / 2, w / 2 - sideW / 2]) {
+            buildFramedWindow(g, winW, 0.78, wt, wx, 1.38, frontZ, 'z');
+          }
+        }
+
+        // Framed multi-pane side windows so buildings look detailed from all orbit angles
+        if (!skipSideWindows && d >= 4.0) {
+          const sideOffsets = d >= 5.6 ? [-d * 0.22, d * 0.22] : [0];
+          const sideWinW = d >= 5.6 ? Math.min(1.22, d * 0.22) : Math.min(1.35, d * 0.34);
+          for (const wz of sideOffsets) {
+            buildFramedWindow(g, sideWinW, 0.78, wt, -w / 2 + wt / 2, 1.38, wz, 'x');
+            buildFramedWindow(g, sideWinW, 0.78, wt, w / 2 - wt / 2, 1.38, wz, 'x');
+          }
+        }
 
         // LEGO wall top studs (left & right rim)
         const studCount = Math.max(3, Math.floor(d / 0.85));
@@ -1625,6 +3022,19 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       let studentRuntimes: StudentRuntime[] = [];
       let fishRuntimes: FishRuntime[] = [];
       const flagPivots: THREE.Group[] = [];
+      const fountainAnims: Array<{
+        jets: THREE.Mesh[];
+        ripples: THREE.Mesh[];
+        drops: Array<{ mesh: THREE.Mesh; angle: number; phase: number; radius: number; speed: number }>;
+        baseY: number;
+      }> = [];
+      const culvertAnims: Array<{
+        strips: Array<{ mesh: THREE.Mesh; laneOffset: number; speed: number; phase: number }>;
+        halfSpan: number;
+      }> = [];
+      const waterGlowMats: THREE.MeshStandardMaterial[] = [];
+      const decorTempMats: THREE.Material[] = [];
+      const decorTempGeos: THREE.BufferGeometry[] = [];
 
       const soccerBalls: { mesh: THREE.Mesh; fieldId: string; phase: number }[] = [];
       const basketBalls: { mesh: THREE.Mesh; courtId: string; phase: number }[] = [];
@@ -2148,11 +3558,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         } else if (item.kind === 'ruang_guru') {
           const wallH = 2.45;
           buildCutawayWalls(g, w, d, wallH, '#e7dfd0', '#e3dac7', 1.65);
-          const bWinL = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.85, 0.12), windowMat);
-          bWinL.position.set(-w / 2 + 1.2, 1.55, -d / 2 + 0.22);
-          const bWinR = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.85, 0.12), windowMat);
-          bWinR.position.set(w / 2 - 1.2, 1.55, -d / 2 + 0.22);
-          g.add(bWinL, bWinR);
+          buildFramedWindow(g, 1.28, 0.88, 0.18, -w / 2 + 1.2, 1.54, -d / 2 + 0.09, 'z');
+          buildFramedWindow(g, 1.28, 0.88, 0.18, w / 2 - 1.2, 1.54, -d / 2 + 0.09, 'z');
 
           const guruCeilingBulb = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.08, 0.24), lampBulbMat);
           guruCeilingBulb.position.set(0, wallH - 0.12, 0);
@@ -2228,7 +3635,7 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           addPitchedRoof(g, w, d, wallH + 0.14, '#2d598a', '#1b3a5e', 1.28);
         } else if (item.kind === 'pos_satpam') {
           const wallH = 2.15;
-          buildCutawayWalls(g, w, d, wallH, '#dce2e8', '#e6ebf0', 1.05);
+          buildCutawayWalls(g, w, d, wallH, '#dce2e8', '#e6ebf0', 1.05, false, { hasCanopy: false });
           // Guard desk + CCTV monitor
           addBox(g, 1.4, 0.72, 0.55, '#64748b', 0, 0.14, -d / 2 + 0.55, true, 0.45);
           addBox(g, 0.52, 0.34, 0.05, '#0f172a', 0, 0.92, -d / 2 + 0.48, false);
@@ -2256,7 +3663,10 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           addPitchedRoof(g, w, d, wallH + 0.14, '#c75232', '#94351c', 1.2);
         } else if (item.kind === 'uks') {
           const wallH = 2.3;
-          buildCutawayWalls(g, w, d, wallH, '#edeae2', '#f0ece3');
+          buildCutawayWalls(g, w, d, wallH, '#edeae2', '#f0ece3', 1.45, false, {
+            skipSideWindows: true,
+            hasCanopy: false,
+          });
           addBox(g, 1.05, 0.46, 1.85, '#f8fafc', -1.0, 0.14, -0.5, true, 0.45);
           addBox(g, 0.98, 0.1, 0.5, '#d9483b', -1.0, 0.6, -1.1, false);
           addBox(g, 0.85, 1.5, 0.5, '#e8eef2', 1.25, 0.14, -1.2, true, 0.45);
@@ -2335,31 +3745,272 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           roofMeshes.push(spire, ornament);
         } else if (item.kind === 'toilet') {
           const wallH = 2.25;
-          buildCutawayWalls(g, w, d, wallH, '#dce5ea', '#e3dac7', 1.25);
+          buildCutawayWalls(g, w, d, wallH, '#dce5ea', '#e3dac7', 1.25, false, { hasCanopy: false });
           addBox(g, 0.12, 1.85, 2.0, '#b9c4ca', 0, 0.14, -d / 2 + 1.15, true, 0.5);
           addBox(g, 0.55, 0.48, 0.6, '#ffffff', -1.0, 0.14, -d / 2 + 0.6, true, 0.35);
           addBox(g, 0.55, 0.48, 0.6, '#ffffff', 1.0, 0.14, -d / 2 + 0.6, true, 0.35);
           addPitchedRoof(g, w, d, wallH + 0.14, '#5e7688', '#3c4e5c', 0.95);
         } else if (item.kind === 'kantin') {
           addBox(g, w, 0.12, d, '#d8d0be', 0, 0, 0, true, 0.55);
+          // Back counter & tiled rear wall shelf
           addBox(g, w * 0.86, 0.95, 1.35, '#7c4d2e', 0, 0.12, -1.1, true, 0.48);
           addBox(g, w * 0.88, 0.12, 1.48, '#a66b43', 0, 1.04, -1.1, true, 0.45);
+          addBox(g, w * 0.84, 0.85, 0.14, '#f2ead8', 0, 1.12, -1.72, false, 0.55);
+          // Colorful "KANTIN SEHAT · JAJANAN" signboard on top back rail
+          const kantinSignCanvas = document.createElement('canvas');
+          kantinSignCanvas.width = 512;
+          kantinSignCanvas.height = 96;
+          const ksCtx = kantinSignCanvas.getContext('2d')!;
+          ksCtx.fillStyle = '#9f231f';
+          ksCtx.fillRect(0, 0, 512, 96);
+          ksCtx.strokeStyle = '#f5c451';
+          ksCtx.lineWidth = 6;
+          ksCtx.strokeRect(6, 6, 500, 84);
+          ksCtx.fillStyle = '#fff8e1';
+          ksCtx.font = 'bold 34px "Plus Jakarta Sans", sans-serif';
+          ksCtx.textAlign = 'center';
+          ksCtx.textBaseline = 'middle';
+          ksCtx.fillText('KANTIN SEHAT · ANEKA JAJANAN', 256, 48);
+          const kantinSignTex = configureCanvasTex(new THREE.CanvasTexture(kantinSignCanvas));
+          const kantinSignMat = new THREE.MeshStandardMaterial({
+            map: kantinSignTex,
+            emissive: 0xffe4b5,
+            emissiveMap: kantinSignTex,
+            emissiveIntensity: 0,
+            roughness: 0.45,
+          });
+          signMaterials.push(kantinSignMat);
+          const kantinSignBoard = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.72, 0.52), kantinSignMat);
+          kantinSignBoard.position.set(0, 2.7, -0.15);
+          g.add(kantinSignBoard);
+
+          // Support posts & awning
           addBox(g, 0.14, 1.35, 0.14, '#5a3b28', -w * 0.4, 1.0, -1.65, false);
           addBox(g, 0.14, 1.35, 0.14, '#5a3b28', w * 0.4, 1.0, -1.65, false);
           addBox(g, 0.14, 1.35, 0.14, '#5a3b28', -w * 0.4, 1.0, -0.5, false);
           addBox(g, 0.14, 1.35, 0.14, '#5a3b28', w * 0.4, 1.0, -0.5, false);
           const awning = addBox(g, w * 0.96, 0.18, 2.25, '#c93a2b', 0, 2.35, -0.95, true, 0.42);
           awning.rotation.x = 0.16;
+          // Cream-and-red striped valance fringe
+          const stripeCount = Math.max(6, Math.floor(w * 1.4));
+          const stripeW = (w * 0.94) / stripeCount;
+          for (let si = 0; si < stripeCount; si++) {
+            addBox(
+              g,
+              stripeW - 0.02,
+              0.2,
+              0.08,
+              si % 2 === 0 ? '#f8f1e2' : '#b82e24',
+              -w * 0.47 + stripeW * (si + 0.5),
+              2.06,
+              0.12,
+              false,
+              0.5,
+            );
+          }
+
           // Warm under-awning kantin lamp strip that lights up at night
           const kantinBulb = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, 0.1, 0.14), lampBulbMat);
           kantinBulb.position.set(0, 2.2, -0.65);
           g.add(kantinBulb);
-          for (const tx of [-1.45, 1.45]) {
+
+          // Hanging colorful snack sachets ("rentengan jajanan") below awning edge
+          const sachetCols = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#ec4899', '#facc15'];
+          for (let rx = 0; rx < 6; rx++) {
+            const sx = -w * 0.34 + rx * (w * 0.135);
+            for (let ry = 0; ry < 3; ry++) {
+              addBox(
+                g,
+                0.18,
+                0.19,
+                0.05,
+                sachetCols[(rx + ry) % sachetCols.length],
+                sx,
+                1.82 - ry * 0.21,
+                -0.46,
+                false,
+                0.38,
+              );
+            }
+          }
+
+          // 1) Glass-front snack display case ("Etalase Gorengan & Kue Basah")
+          const etaW = 1.65;
+          const etaX = -w * 0.22;
+          const etaZ = -0.88;
+          addBox(g, etaW, 0.06, 0.68, '#d4d9df', etaX, 1.16, etaZ, false, 0.35);
+          addBox(g, etaW, 0.05, 0.68, '#d4d9df', etaX, 1.66, etaZ, false, 0.35);
+          const etalaseGlassMat = new THREE.MeshStandardMaterial({
+            color: 0xe0f2fe,
+            transparent: true,
+            opacity: 0.32,
+            roughness: 0.08,
+            metalness: 0.1,
+          });
+          const etalaseGlass = new THREE.Mesh(new THREE.BoxGeometry(etaW - 0.04, 0.46, 0.62), etalaseGlassMat);
+          etalaseGlass.position.set(etaX, 1.41, etaZ);
+          g.add(etalaseGlass);
+          // Colorful trays of snacks inside etalase (gorengan, risoles, kue lapis, lemper, donat)
+          const snackSpecs: Array<[number, number, string, 'box' | 'cyl']> = [
+            [-0.5, 1.24, '#d98a36', 'box'], // gorengan / bakwan
+            [-0.25, 1.24, '#c77c2e', 'box'], // risoles
+            [0.0, 1.24, '#ec4899', 'box'], // kue lapis merah
+            [0.25, 1.24, '#4ade80', 'box'], // kue lapis / klepon hijau
+            [0.5, 1.24, '#f59e0b', 'cyl'], // pastel / donat kuning
+            [-0.45, 1.46, '#f4efe2', 'cyl'], // lemper / lontong
+            [-0.15, 1.46, '#7c4324', 'cyl'], // donat cokelat
+            [0.18, 1.46, '#f97316', 'box'], // sosis / tahu isi
+            [0.48, 1.46, '#eab308', 'cyl'], // bolu kukus
+          ];
+          for (const [ox, sy, col, shape] of snackSpecs) {
+            // Silver tray base
+            addBox(g, 0.24, 0.02, 0.44, '#e5e7eb', etaX + ox, sy - 0.015, etaZ, false, 0.35);
+            if (shape === 'box') {
+              for (const oz of [-0.12, 0.02, 0.14]) {
+                addBox(g, 0.14, 0.075, 0.11, col, etaX + ox, sy, etaZ + oz, false, 0.55);
+              }
+            } else {
+              for (const oz of [-0.12, 0.02, 0.14]) {
+                const treat = new THREE.Mesh(
+                  new THREE.CylinderGeometry(0.065, 0.065, 0.065, 10),
+                  getMat(col, 0.5),
+                );
+                treat.position.set(etaX + ox, sy + 0.03, etaZ + oz);
+                g.add(treat);
+              }
+            }
+          }
+
+          // 2) Steaming Stainless Bakso / Mie Ayam Pot + Stacked Bowls
+          const potX = 0.25;
+          const potZ = -0.95;
+          const potMat = getMat('#cbd5e1', 0.24, 0.78);
+          const baksoPot = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.29, 0.36, 16), potMat);
+          baksoPot.position.set(potX, 1.34, potZ);
+          baksoPot.castShadow = true;
+          const potBroth = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.28, 0.28, 0.04, 14),
+            getMat('#c48a42', 0.25),
+          );
+          potBroth.position.set(potX, 1.5, potZ);
+          const potLid = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.06, 16), potMat);
+          potLid.position.set(potX + 0.16, 1.58, potZ - 0.1);
+          potLid.rotation.z = -0.35;
+          g.add(baksoPot, potBroth, potLid);
+          // Bakso meatballs floating
+          for (const [bx, bz] of [[-0.08, 0.04], [0.06, -0.06], [0.09, 0.08], [-0.04, -0.09]]) {
+            const ball = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), getMat('#9a846c', 0.55));
+            ball.position.set(potX + bx, 1.53, potZ + bz);
+            g.add(ball);
+          }
+          // Stack of ceramic bowls beside pot
+          for (let bi = 0; bi < 4; bi++) {
+            const bowl = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.12, 0.075, 0.085, 10),
+              getMat(bi % 2 === 0 ? '#ffffff' : '#dbeafe', 0.32),
+            );
+            bowl.position.set(potX + 0.48, 1.2 + bi * 0.055, potZ);
+            g.add(bowl);
+          }
+
+          // 3) Drink Dispenser Jars (Es Teh, Es Jeruk, Es Sirup Melon) & Toples Kerupuk
+          const drinks: Array<[number, string, string]> = [
+            [w * 0.21, '#b45309', '#92400e'], // Es Teh Manis
+            [w * 0.3, '#f97316', '#ea580c'], // Es Jeruk
+            [w * 0.39, '#ef4444', '#be123c'], // Es Sirup Stroberi
+          ];
+          for (const [dx, liquidCol, lidCol] of drinks) {
+            const jar = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.13, 0.13, 0.36, 12),
+              new THREE.MeshStandardMaterial({ color: liquidCol, roughness: 0.16, metalness: 0.08 }),
+            );
+            jar.position.set(dx, 1.34, -0.92);
+            const lid = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.135, 0.135, 0.055, 12),
+              getMat(lidCol, 0.4),
+            );
+            lid.position.set(dx, 1.55, -0.92);
+            g.add(jar, lid);
+          }
+          // Kerupuk jars ("toples kerupuk") & Teh Kotak packs on rear shelf
+          for (const [jx, jc, jcol] of [
+            [-w * 0.32, '#f5f0e1', '#d97706'],
+            [-w * 0.18, '#fef3c7', '#ef4444'],
+            [-w * 0.04, '#ecfccb', '#22c55e'],
+            [w * 0.12, '#e0f2fe', '#0284c7'],
+          ] as const) {
+            const toples = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.14, 0.14, 0.28, 12),
+              getMat(jc, 0.35),
+            );
+            toples.position.set(jx, 1.3, -1.48);
+            const cap = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.145, 0.145, 0.05, 12),
+              getMat(jcol, 0.4),
+            );
+            cap.position.set(jx, 1.46, -1.48);
+            g.add(toples, cap);
+          }
+          // Mini stack of Teh Kotak / Juice boxes
+          for (let ti = 0; ti < 4; ti++) {
+            addBox(
+              g,
+              0.085,
+              0.18,
+              0.12,
+              ti < 2 ? '#16a34a' : '#eab308',
+              w * 0.24 + ti * 0.1,
+              1.16,
+              -1.45,
+              false,
+              0.42,
+            );
+          }
+
+          // 4) Dining Tables & Benches stocked with plates, bakso bowls & drink cups
+          for (const [tIdx, tx] of ([-1.45, 1.45] as const).entries()) {
             addBox(g, 1.2, 0.07, 0.75, '#b88656', tx, 0.68, 1.2, true, 0.45);
             addBox(g, 0.12, 0.56, 0.12, '#4a3c30', tx - 0.45, 0.12, 1.2, false);
             addBox(g, 0.12, 0.56, 0.12, '#4a3c30', tx + 0.45, 0.12, 1.2, false);
             addBox(g, 1.15, 0.35, 0.28, '#4e774a', tx, 0.12, 0.65, true, 0.48);
             addBox(g, 1.15, 0.35, 0.28, '#4e774a', tx, 0.12, 1.75, true, 0.48);
+
+            // Snack plates & iced drink cups on each table
+            const plate = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.14, 0.11, 0.03, 12),
+              getMat('#f8fafc', 0.35),
+            );
+            plate.position.set(tx - 0.28, 0.77, 1.18);
+            g.add(plate);
+            addBox(g, 0.11, 0.055, 0.09, tIdx === 0 ? '#d98a36' : '#ec4899', tx - 0.31, 0.785, 1.14, false, 0.5);
+            addBox(g, 0.1, 0.05, 0.09, tIdx === 0 ? '#f59e0b' : '#4ade80', tx - 0.2, 0.785, 1.22, false, 0.5);
+
+            const bowl = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.12, 0.075, 0.09, 10),
+              getMat('#ffffff', 0.32),
+            );
+            bowl.position.set(tx + 0.24, 0.8, 1.2);
+            const broth = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.1, 0.1, 0.02, 10),
+              getMat(tIdx === 0 ? '#c48a42' : '#d97706', 0.3),
+            );
+            broth.position.set(tx + 0.24, 0.84, 1.2);
+            g.add(bowl, broth);
+
+            for (const [cx, cc] of [[-0.02, '#f97316'], [0.46, '#ef4444']] as const) {
+              const cup = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.055, 0.042, 0.14, 10),
+                getMat(cc, 0.25),
+              );
+              cup.position.set(tx + cx, 0.82, 1.0 + (cx > 0 ? 0.36 : 0));
+              const straw = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.008, 0.008, 0.1, 6),
+                getMat('#ffffff', 0.4),
+              );
+              straw.position.set(tx + cx + 0.015, 0.91, 1.0 + (cx > 0 ? 0.36 : 0));
+              straw.rotation.z = -0.25;
+              g.add(cup, straw);
+            }
           }
         } else if (item.kind === 'aula') {
           const wallH = 2.75;
@@ -2600,15 +4251,21 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
             g.add(wing);
           }
 
-          // Warm under-lintel night lantern bars
-          for (const lx of [-gapW * 0.28, gapW * 0.28]) {
-            const gateBulb = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.07, 0.12), lampBulbMat);
-            gateBulb.position.set(lx, 2.62, 0);
-            g.add(gateBulb);
+          // Small LED accent lamps flanking the left & right sides of the crown logo
+          for (const lx of [-1.06, 1.06]) {
+            addBox(g, 0.18, 0.06, 0.18, '#232830', lx, 4.3, 0, false, 0.45);
+            const ledBulb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 0.12), lampBulbMat);
+            ledBulb.position.set(lx, 4.44, 0);
+            g.add(ledBulb);
+            addBox(g, 0.18, 0.04, 0.18, '#232830', lx, 4.52, 0, false, 0.45);
+
+            const ledHalo = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), lampHaloMat);
+            ledHalo.position.set(lx, 4.44, 0);
+            g.add(ledHalo);
           }
         } else if (item.kind === 'gudang') {
           const wallH = 2.2;
-          buildCutawayWalls(g, w, d, wallH, '#d8d2c5', '#dcd6c8', 1.35);
+          buildCutawayWalls(g, w, d, wallH, '#d8d2c5', '#dcd6c8', 1.35, false, { hasCanopy: false });
           // Storage shelves & crates inside Gudang
           addBox(g, 1.35, 1.45, 0.55, '#8c5d38', -w / 2 + 0.95, 0.14, -d / 2 + 0.58, true, 0.5);
           addBox(g, 0.65, 0.52, 0.55, '#c48f45', w / 2 - 0.75, 0.14, -d / 2 + 0.65, true, 0.5);
@@ -2625,15 +4282,24 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
             addBox(g, 0.22, 0.18, 0.22, flowerCols[i % flowerCols.length], fx, 0.48, 0, false, 0.4);
           }
         } else if (item.kind === 'pagar') {
-          addBox(g, w, 0.22, Math.max(0.28, d), '#d8d0be', 0, 0, 0, true, 0.55);
-          const postCount = Math.max(2, Math.floor(w / 1.4) + 1);
+          // Two-tone terracotta brick base + cream mortar cap + emerald/gold patterned fence rails
+          addBox(g, w, 0.34, Math.max(0.3, d), '#a45b44', 0, 0, 0, true, 0.62);
+          addBox(g, w + 0.04, 0.08, Math.max(0.34, d + 0.04), '#ece5d6', 0, 0.34, 0, false, 0.52);
+          const postCount = Math.max(2, Math.floor(w / 1.5) + 1);
           for (let i = 0; i < postCount; i++) {
             const px = -w / 2 + 0.2 + ((w - 0.4) * i) / Math.max(1, postCount - 1);
-            addBox(g, 0.26, 0.98, Math.max(0.3, d), '#ebe4d4', px, 0.22, 0, true, 0.5);
-            addLegoStudLine(g, 1, px, 0, 1.2, 0, 0, '#ebe4d4');
+            addBox(g, 0.28, 0.88, Math.max(0.32, d), '#f5f0e6', px, 0.38, 0, true, 0.48);
+            addBox(g, 0.34, 0.08, Math.max(0.38, d + 0.06), '#3c4652', px, 1.26, 0, false, 0.48);
+            addLegoStudLine(g, 1, px, 0, 1.34, 0, 0, '#d9a441');
           }
-          addBox(g, w - 0.2, 0.1, 0.12, '#385747', 0, 0.56, 0, true, 0.45);
-          addBox(g, w - 0.2, 0.1, 0.12, '#385747', 0, 0.94, 0, true, 0.45);
+          addBox(g, w - 0.2, 0.08, 0.1, '#2f5b46', 0, 0.62, 0, false, 0.45);
+          addBox(g, w - 0.2, 0.08, 0.1, '#2f5b46', 0, 1.04, 0, false, 0.45);
+          addBox(g, w - 0.2, 0.05, 0.12, '#d4a259', 0, 0.83, 0, false, 0.4);
+          const barCount = Math.max(4, Math.floor(w / 0.35));
+          for (let bi = 1; bi < barCount; bi++) {
+            const bx = -w / 2 + (w * bi) / barCount;
+            addBox(g, 0.05, 0.52, 0.05, '#2f5b46', bx, 0.58, 0, false, 0.45);
+          }
         } else if (item.kind === 'papan_nama') {
           // Wider & taller school nameplate with outer pillars strictly outside the board
           const boardW = Math.max(2.2, w - 0.94);
@@ -2693,6 +4359,29 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           signBack.rotation.y = Math.PI;
           signBack.renderOrder = 1;
           g.add(signFront, signBack);
+
+          // Pair of pillar cap lanterns on top of left & right stone columns
+          for (const px of [-pillarX, pillarX]) {
+            addBox(g, 0.34, 0.06, 0.34, '#232830', px, 2.12, 0, true, 0.45);
+            const capBulb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), lampBulbMat);
+            capBulb.position.set(px, 2.25, 0);
+            g.add(capBulb);
+            addBox(g, 0.32, 0.07, 0.32, '#232830', px, 2.38, 0, true, 0.45);
+
+            const capHalo = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), lampHaloMat);
+            capHalo.position.set(px, 2.25, 0);
+            g.add(capHalo);
+          }
+
+          // Warm ground glow pool around the nameplate base
+          const signPool = new THREE.Mesh(
+            new THREE.PlaneGeometry(Math.max(4.4, boardW + 1.4), 3.4),
+            lampGroundPoolMat,
+          );
+          signPool.rotation.x = -Math.PI / 2;
+          signPool.position.set(0, 0.055, 0);
+          signPool.renderOrder = 2;
+          g.add(signPool);
         } else if (item.kind === 'tong_sampah') {
           const binBody = new THREE.Mesh(
             new THREE.CylinderGeometry(0.24, 0.2, 0.64, 12),
@@ -2905,33 +4594,672 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           addBox(g, 0.12, 0.4, d * 0.6, '#4a453e', -w * 0.38, 0, 0, false);
           addBox(g, 0.12, 0.4, d * 0.6, '#4a453e', w * 0.38, 0, 0, false);
         } else if (item.kind === 'jalan') {
-          addBox(g, w, 0.05, d, '#cfc6b3', 0, 0, 0, true, 0.58);
+          // Multi-part interlocking stone paver walkway with raised perimeter curbs
+          addBox(g, w + 0.14, 0.036, d + 0.14, '#8d8476', 0, 0, 0, false, 0.72);
+          const paverMesh = new THREE.Mesh(
+            getPaverBoxGeo(Math.max(0.4, w - 0.14), 0.034, Math.max(0.4, d - 0.14)),
+            walkwayPaverMat,
+          );
+          paverMesh.position.set(0, 0.036 + 0.017, 0);
+          paverMesh.receiveShadow = true;
+          g.add(paverMesh);
+
+          const isHorizontal = w >= d;
+          if (isHorizontal) {
+            for (const cz of [-(d / 2 - 0.055), d / 2 - 0.055]) {
+              addBox(g, w + 0.04, 0.072, 0.13, '#afa491', 0, 0, cz, true, 0.62);
+            }
+            const stepCount = Math.max(2, Math.floor(w / 1.9));
+            for (let si = 0; si < stepCount; si++) {
+              const sx = -w / 2 + 0.95 + ((w - 1.9) * si) / Math.max(1, stepCount - 1);
+              addBox(g, 0.62, 0.012, Math.min(0.68, d * 0.36), '#b8ad99', sx, 0.068, 0, false, 0.68);
+            }
+          } else {
+            for (const cx of [-(w / 2 - 0.055), w / 2 - 0.055]) {
+              addBox(g, 0.13, 0.072, d + 0.04, '#afa491', cx, 0, 0, true, 0.62);
+            }
+            const stepCount = Math.max(2, Math.floor(d / 1.9));
+            for (let si = 0; si < stepCount; si++) {
+              const sz = -d / 2 + 0.95 + ((d - 1.9) * si) / Math.max(1, stepCount - 1);
+              addBox(g, Math.min(0.68, w * 0.36), 0.012, 0.62, '#b8ad99', 0, 0.068, sz, false, 0.68);
+            }
+          }
+        } else if (item.kind === 'gorong_gorong') {
+          // Gorong-Gorong & Saluran Air Jernih (concrete culvert channel + clear water + iron grilles + stone bridge slab)
+          const chLen = Math.max(4.0, w);
+          const chDep = Math.max(1.2, d);
+          const wallThick = 0.22;
+          const innerW = chDep - wallThick * 2;
+          const bedY = 0.04;
+          const waterY = 0.19;
+
+          // Concrete bed & side banks
+          addBox(g, chLen, bedY, chDep + 0.18, '#7a756c', 0, 0, 0, true, 0.78);
+          addBox(g, chLen, 0.34, wallThick, '#9f998e', 0, 0, -(chDep / 2 - wallThick / 2), true, 0.72);
+          addBox(g, chLen, 0.34, wallThick, '#9f998e', 0, 0, chDep / 2 - wallThick / 2, true, 0.72);
+          // Beveled coping top rim
+          addBox(g, chLen + 0.06, 0.07, wallThick + 0.08, '#bcb6aa', 0, 0.34, -(chDep / 2 - wallThick / 2), true, 0.62);
+          addBox(g, chLen + 0.06, 0.07, wallThick + 0.08, '#bcb6aa', 0, 0.34, chDep / 2 - wallThick / 2, true, 0.62);
+
+          // Riverbed sandy base & colorful river pebbles visible through crystal-clear water
+          addBox(g, chLen - 0.6, 0.05, innerW, '#4c7a82', 0, bedY, 0, false, 0.85);
+          const pebbleColors = ['#8c877c', '#6e6b64', '#a89f8d', '#5c7178', '#b5ac9a'];
+          const pebbleCount = Math.max(14, Math.floor(chLen * 3.2));
+          for (let pi = 0; pi < pebbleCount; pi++) {
+            const px = -chLen / 2 + 0.95 + ((pi * 1.73 + (pi % 3) * 0.21) % Math.max(0.8, chLen - 1.9));
+            const pz = (((pi * 0.61) % 1) - 0.5) * (innerW - 0.25);
+            const pr = 0.07 + (pi % 4) * 0.025;
+            const pebGeo = new THREE.DodecahedronGeometry(pr, 0);
+            decorTempGeos.push(pebGeo);
+            const peb = new THREE.Mesh(pebGeo, getMat(pebbleColors[pi % pebbleColors.length], 0.78));
+            peb.scale.set(1.2, 0.55, 0.9);
+            peb.position.set(px, bedY + 0.055, pz);
+            g.add(peb);
+          }
+
+          // Crystal-clear flowing water surface (semi-transparent PBR + soft sky sheen)
+          const clearWaterMat = new THREE.MeshStandardMaterial({
+            color: new THREE.Color('#1db5e8'),
+            emissive: new THREE.Color('#1286ba'),
+            emissiveIntensity: 0.14,
+            roughness: 0.08,
+            metalness: 0.14,
+            transparent: true,
+            opacity: 0.72,
+            depthWrite: false,
+          });
+          waterGlowMats.push(clearWaterMat);
+          decorTempMats.push(clearWaterMat);
+          const waterPlaneGeo = new THREE.BoxGeometry(chLen - 0.68, 0.04, innerW - 0.02);
+          decorTempGeos.push(waterPlaneGeo);
+          const waterMesh = new THREE.Mesh(waterPlaneGeo, clearWaterMat);
+          waterMesh.position.set(0, waterY, 0);
+          waterMesh.renderOrder = 1;
+          g.add(waterMesh);
+
+          // Animated flowing surface shimmer strips
+          const stripMat = new THREE.MeshBasicMaterial({
+            color: 0xdff8ff,
+            transparent: true,
+            opacity: 0.55,
+            depthWrite: false,
+          });
+          decorTempMats.push(stripMat);
+          const strips: Array<{ mesh: THREE.Mesh; laneOffset: number; speed: number; phase: number }> = [];
+          const stripCount = Math.max(8, Math.floor(chLen * 1.4));
+          for (let si = 0; si < stripCount; si++) {
+            const sLen = 0.42 + (si % 3) * 0.24;
+            const sGeo = new THREE.BoxGeometry(sLen, 0.012, 0.055);
+            decorTempGeos.push(sGeo);
+            const sMesh = new THREE.Mesh(sGeo, stripMat);
+            const laneOffset = (((si % 5) / 4) - 0.5) * (innerW - 0.22);
+            sMesh.position.set(0, waterY + 0.026, laneOffset);
+            sMesh.renderOrder = 2;
+            g.add(sMesh);
+            strips.push({
+              mesh: sMesh,
+              laneOffset,
+              speed: 0.55 + (si % 4) * 0.14,
+              phase: si / stripCount,
+            });
+          }
+          culvertAnims.push({ strips, halfSpan: chLen / 2 - 0.85 });
+
+          // Arched culvert headwalls (gorong-gorong) + dark tunnel opening + steel safety grilles at both ends
+          const grilleMat = getMat('#333b45', 0.38, 0.72);
+          for (const side of [-1, 1] as const) {
+            const hx = side * (chLen / 2 - 0.32);
+            addBox(g, 0.64, 0.72, chDep + 0.24, '#8d877c', hx, 0, 0, true, 0.72);
+            addBox(g, 0.72, 0.1, chDep + 0.32, '#b8b1a4', hx, 0.72, 0, true, 0.62);
+            // Inner culvert pipe arch & dark bore facing the channel
+            const boreGeo = new THREE.CylinderGeometry(innerW * 0.36, innerW * 0.36, 0.14, 16, 1, false, 0, Math.PI);
+            decorTempGeos.push(boreGeo);
+            const boreMesh = new THREE.Mesh(boreGeo, getMat('#162129', 0.9));
+            boreMesh.rotation.z = Math.PI / 2;
+            boreMesh.rotation.x = Math.PI / 2;
+            boreMesh.position.set(hx - side * 0.31, 0.12, 0);
+            g.add(boreMesh);
+
+            // Concrete arch collar ring
+            const ringGeo = new THREE.TorusGeometry(innerW * 0.39, 0.075, 8, 18, Math.PI);
+            decorTempGeos.push(ringGeo);
+            const ringMesh = new THREE.Mesh(ringGeo, getMat('#c2bbb0', 0.6));
+            ringMesh.rotation.y = Math.PI / 2;
+            ringMesh.position.set(hx - side * 0.32, 0.16, 0);
+            ringMesh.castShadow = true;
+            g.add(ringMesh);
+
+            // Iron safety bars across tunnel mouth
+            for (const bz of [-0.28, -0.1, 0.1, 0.28]) {
+              const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.48, 6), grilleMat);
+              bar.position.set(hx - side * 0.33, 0.32, bz * Math.min(1, innerW / 1.1));
+              g.add(bar);
+            }
+          }
+
+          // Small stone pedestrian crossing slab in the center
+          const bridgeW = Math.min(1.55, chLen * 0.24);
+          addBox(g, bridgeW, 0.09, chDep + 0.18, '#c7bfb0', 0, 0.36, 0, true, 0.58);
+          addBox(g, bridgeW - 0.16, 0.03, chDep + 0.06, '#a99f8d', 0, 0.45, 0, false, 0.66);
+          for (const side of [-1, 1] as const) {
+            for (const zSign of [-1, 1] as const) {
+              addBox(g, 0.1, 0.26, 0.1, '#6f6a61', side * (bridgeW / 2 - 0.08), 0.45, zSign * (chDep / 2), true, 0.6);
+            }
+            addBox(g, 0.06, 0.06, chDep + 0.04, '#8a613c', side * (bridgeW / 2 - 0.08), 0.68, 0, true, 0.5);
+          }
+
+          // Decorative grass tufts & tiny flowers along channel outer banks
+          for (let gi = 0; gi < Math.max(4, Math.floor(chLen / 1.8)); gi++) {
+            const gx = -chLen / 2 + 1.05 + gi * ((chLen - 2.1) / Math.max(1, Math.floor(chLen / 1.8) - 1));
+            if (Math.abs(gx) < bridgeW * 0.72) continue;
+            const gz = (gi % 2 === 0 ? -1 : 1) * (chDep / 2 + 0.12);
+            addBox(g, 0.28, 0.16, 0.22, '#4d8b46', gx, 0.04, gz, true, 0.62);
+            if (gi % 3 === 0) {
+              addBox(g, 0.12, 0.1, 0.12, gi % 6 === 0 ? '#f472b6' : '#facc15', gx, 0.2, gz, false, 0.5);
+            }
+          }
+        } else if (item.kind === 'air_mancur') {
+          // Air Mancur Taman (octagonal stone basin + clear glowing water + LatheGeometry tiers + animated water jets & ripples)
+          const rad = Math.min(w, d) * 0.48;
+          const basinH = 0.44;
+
+          // Octagonal paved plaza skirt
+          const plazaGeo = new THREE.CylinderGeometry(rad * 1.12, rad * 1.16, 0.06, 8);
+          decorTempGeos.push(plazaGeo);
+          const plaza = new THREE.Mesh(plazaGeo, getMat('#b8b0a2', 0.72));
+          plaza.position.set(0, 0.03, 0);
+          plaza.receiveShadow = true;
+          g.add(plaza);
+
+          // Hollow octagonal stone basin wall (outer wall -> raised coping rim -> inner wall -> recessed floor)
+          const outerR = rad;
+          const innerR = rad * 0.84;
+          const basinProfile = [
+            new THREE.Vector2(0.0, 0.0),
+            new THREE.Vector2(outerR * 1.03, 0.0),
+            new THREE.Vector2(outerR, basinH),
+            new THREE.Vector2(outerR * 1.02, basinH + 0.09),
+            new THREE.Vector2(innerR * 0.99, basinH + 0.09),
+            new THREE.Vector2(innerR, basinH + 0.01),
+            new THREE.Vector2(innerR * 0.96, 0.14),
+            new THREE.Vector2(0.0, 0.14),
+          ];
+          const basinWallGeo = new THREE.LatheGeometry(basinProfile, 8);
+          decorTempGeos.push(basinWallGeo);
+          const basinWall = new THREE.Mesh(basinWallGeo, getMat('#dbd5c9', 0.48));
+          basinWall.position.set(0, 0.05, 0);
+          basinWall.castShadow = true;
+          basinWall.receiveShadow = true;
+          g.add(basinWall);
+
+          // Decorative bright outer rim molding matching the 8-sided basin
+          const rimGeo = new THREE.TorusGeometry(rad * 0.94, 0.085, 8, 8);
+          decorTempGeos.push(rimGeo);
+          const rim = new THREE.Mesh(rimGeo, getMat('#efeae0', 0.38));
+          rim.rotation.x = Math.PI / 2;
+          rim.rotation.z = Math.PI / 8;
+          rim.position.set(0, basinH + 0.12, 0);
+          rim.castShadow = true;
+          g.add(rim);
+
+          // Deep turquoise tiled basin floor (clearly visible inside the hollow basin)
+          const poolBaseGeo = new THREE.CylinderGeometry(innerR * 0.96, innerR * 0.95, 0.04, 8);
+          decorTempGeos.push(poolBaseGeo);
+          const poolBase = new THREE.Mesh(poolBaseGeo, getMat('#0e7fa3', 0.42));
+          poolBase.rotation.y = Math.PI / 8;
+          poolBase.position.set(0, 0.22, 0);
+          poolBase.receiveShadow = true;
+          g.add(poolBase);
+
+          // Crystal-clear shimmering blue water surface filling the basin right below the rim
+          const fWaterMat = new THREE.MeshStandardMaterial({
+            color: new THREE.Color('#1dbef0'),
+            emissive: new THREE.Color('#1194cc'),
+            emissiveIntensity: 0.22,
+            roughness: 0.06,
+            metalness: 0.16,
+            transparent: true,
+            opacity: 0.82,
+            depthWrite: false,
+          });
+          waterGlowMats.push(fWaterMat);
+          decorTempMats.push(fWaterMat);
+          const poolWaterGeo = new THREE.CylinderGeometry(innerR * 0.98, innerR * 0.98, 0.06, 8);
+          decorTempGeos.push(poolWaterGeo);
+          const poolWater = new THREE.Mesh(poolWaterGeo, fWaterMat);
+          poolWater.rotation.y = Math.PI / 8;
+          poolWater.position.set(0, basinH + 0.02, 0);
+          poolWater.renderOrder = 1;
+          g.add(poolWater);
+
+          // Matching blue water pools inside both upper marble pedestal bowls
+          const lowerBowlWaterGeo = new THREE.CylinderGeometry(0.66, 0.62, 0.04, 16);
+          decorTempGeos.push(lowerBowlWaterGeo);
+          const lowerBowlWater = new THREE.Mesh(lowerBowlWaterGeo, fWaterMat);
+          lowerBowlWater.position.set(0, basinH + 0.72, 0);
+          lowerBowlWater.renderOrder = 1;
+          g.add(lowerBowlWater);
+
+          const upperBowlWaterGeo = new THREE.CylinderGeometry(0.39, 0.36, 0.04, 14);
+          decorTempGeos.push(upperBowlWaterGeo);
+          const upperBowlWater = new THREE.Mesh(upperBowlWaterGeo, fWaterMat);
+          upperBowlWater.position.set(0, basinH + 1.18, 0);
+          upperBowlWater.renderOrder = 1;
+          g.add(upperBowlWater);
+
+          // Sculpted 2-tier LatheGeometry marble pedestal
+          const tierProfile = [
+            new THREE.Vector2(0.0, 0.0),
+            new THREE.Vector2(0.36, 0.0),
+            new THREE.Vector2(0.3, 0.16),
+            new THREE.Vector2(0.18, 0.34),
+            new THREE.Vector2(0.22, 0.62),
+            new THREE.Vector2(0.68, 0.72),
+            new THREE.Vector2(0.76, 0.84),
+            new THREE.Vector2(0.68, 0.86),
+            new THREE.Vector2(0.2, 0.76),
+            new THREE.Vector2(0.15, 1.12),
+            new THREE.Vector2(0.42, 1.2),
+            new THREE.Vector2(0.48, 1.29),
+            new THREE.Vector2(0.4, 1.31),
+            new THREE.Vector2(0.12, 1.22),
+            new THREE.Vector2(0.07, 1.48),
+            new THREE.Vector2(0.0, 1.48),
+          ];
+          const latheGeo = new THREE.LatheGeometry(tierProfile, 16);
+          decorTempGeos.push(latheGeo);
+          const pedestal = new THREE.Mesh(latheGeo, getMat('#ede8de', 0.38, 0.05));
+          pedestal.position.set(0, basinH - 0.12, 0);
+          pedestal.castShadow = true;
+          pedestal.receiveShadow = true;
+          g.add(pedestal);
+
+          // Brass nozzle finial
+          const nozzle = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.035, 0.07, 0.18, 10),
+            getMat('#d4a742', 0.22, 0.85),
+          );
+          nozzle.position.set(0, basinH + 1.42, 0);
+          g.add(nozzle);
+
+          // Animated top plume + 4 arcing side water jets + falling droplets + ripples
+          const jetMat = new THREE.MeshBasicMaterial({
+            color: 0xe6fbff,
+            transparent: true,
+            opacity: 0.78,
+            depthWrite: false,
+          });
+          decorTempMats.push(jetMat);
+          const jets: THREE.Mesh[] = [];
+          const topPlumeGeo = new THREE.CylinderGeometry(0.03, 0.12, 0.72, 10);
+          decorTempGeos.push(topPlumeGeo);
+          const topPlume = new THREE.Mesh(topPlumeGeo, jetMat);
+          topPlume.position.set(0, basinH + 1.84, 0);
+          g.add(topPlume);
+          jets.push(topPlume);
+
+          const drops: Array<{ mesh: THREE.Mesh; angle: number; phase: number; radius: number; speed: number }> = [];
+          const dropGeo = new THREE.SphereGeometry(0.055, 6, 5);
+          decorTempGeos.push(dropGeo);
+          for (let di = 0; di < 16; di++) {
+            const dMesh = new THREE.Mesh(dropGeo, jetMat);
+            dMesh.position.set(0, basinH + 1.6, 0);
+            g.add(dMesh);
+            drops.push({
+              mesh: dMesh,
+              angle: (di / 16) * Math.PI * 2,
+              phase: (di % 4) * 0.25 + (di / 16) * 0.18,
+              radius: di % 2 === 0 ? rad * 0.62 : rad * 0.34,
+              speed: di % 2 === 0 ? 1.15 : 1.45,
+            });
+          }
+
+          const rippleMat = new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.52,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          });
+          decorTempMats.push(rippleMat);
+          const ripples: THREE.Mesh[] = [];
+          for (let ri = 0; ri < 3; ri++) {
+            const rGeo = new THREE.RingGeometry(0.28, 0.36, 20);
+            decorTempGeos.push(rGeo);
+            const rMesh = new THREE.Mesh(rGeo, rippleMat);
+            rMesh.rotation.x = -Math.PI / 2;
+            rMesh.position.set(0, basinH + 0.06, 0);
+            rMesh.renderOrder = 2;
+            g.add(rMesh);
+            ripples.push(rMesh);
+          }
+
+          fountainAnims.push({ jets, ripples, drops, baseY: basinH + 0.04 });
+
+          // Corner terracotta flower pots around basin skirt
+          for (let ci = 0; ci < 4; ci++) {
+            const ang = (ci / 4) * Math.PI * 2 + Math.PI / 4;
+            const px = Math.cos(ang) * (rad * 1.15);
+            const pz = Math.sin(ang) * (rad * 1.15);
+            const pot = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.18, 0.13, 0.24, 8),
+              getMat('#b96742', 0.62),
+            );
+            pot.position.set(px, 0.14, pz);
+            pot.castShadow = true;
+            g.add(pot);
+            addBox(g, 0.24, 0.18, 0.24, '#3e8442', px, 0.24, pz, true, 0.55);
+            addBox(g, 0.14, 0.12, 0.14, ci % 2 === 0 ? '#f43f5e' : '#facc15', px, 0.4, pz, false);
+          }
+        } else if (item.kind === 'jembatan_kayu') {
+          // Jembatan Kayu Lengkung (arched timber planks + stone steps + safety rails + corner lanterns)
+          const bLen = Math.max(2.4, w);
+          const bDep = Math.max(1.4, d);
+          const plankCount = Math.max(10, Math.floor(bLen * 3.8));
+
+          // Stone abutments at both ends
+          for (const side of [-1, 1] as const) {
+            addBox(g, 0.42, 0.26, bDep + 0.16, '#968f83', side * (bLen / 2 - 0.18), 0, 0, true, 0.72);
+          }
+
+          // Arched side stringer beams
+          for (const sideZ of [-1, 1] as const) {
+            const curve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(-bLen / 2 + 0.1, 0.2, sideZ * (bDep / 2 - 0.12)),
+              new THREE.Vector3(-bLen * 0.24, 0.56, sideZ * (bDep / 2 - 0.12)),
+              new THREE.Vector3(0, 0.72, sideZ * (bDep / 2 - 0.12)),
+              new THREE.Vector3(bLen * 0.24, 0.56, sideZ * (bDep / 2 - 0.12)),
+              new THREE.Vector3(bLen / 2 - 0.1, 0.2, sideZ * (bDep / 2 - 0.12)),
+            ]);
+            const beamGeo = new THREE.TubeGeometry(curve, 18, 0.085, 6, false);
+            decorTempGeos.push(beamGeo);
+            const beam = new THREE.Mesh(beamGeo, getMat('#5f3c24', 0.62));
+            beam.castShadow = true;
+            g.add(beam);
+
+            // Upper handrail curved smoothly above deck
+            const railCurve = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(-bLen / 2 + 0.16, 0.96, sideZ * (bDep / 2 - 0.09)),
+              new THREE.Vector3(-bLen * 0.24, 1.32, sideZ * (bDep / 2 - 0.09)),
+              new THREE.Vector3(0, 1.48, sideZ * (bDep / 2 - 0.09)),
+              new THREE.Vector3(bLen * 0.24, 1.32, sideZ * (bDep / 2 - 0.09)),
+              new THREE.Vector3(bLen / 2 - 0.16, 0.96, sideZ * (bDep / 2 - 0.09)),
+            ]);
+            const railGeo = new THREE.TubeGeometry(railCurve, 18, 0.055, 6, false);
+            decorTempGeos.push(railGeo);
+            const rail = new THREE.Mesh(railGeo, getMat('#7b4e2f', 0.56));
+            rail.castShadow = true;
+            g.add(rail);
+
+            // Vertical handrail posts + corner lantern caps
+            for (const f of [-0.46, -0.23, 0, 0.23, 0.46]) {
+              const px = f * bLen;
+              const archY = 0.24 + Math.cos(f * Math.PI) * 0.48;
+              addBox(g, 0.11, 0.78, 0.11, '#5a3822', px, archY, sideZ * (bDep / 2 - 0.09), true, 0.6);
+              if (Math.abs(f) > 0.4) {
+                const capBulb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), lampBulbMat);
+                capBulb.position.set(px, archY + 0.86, sideZ * (bDep / 2 - 0.09));
+                g.add(capBulb);
+                addBox(g, 0.22, 0.06, 0.22, '#2d3138', px, archY + 0.94, sideZ * (bDep / 2 - 0.09), false, 0.45);
+              }
+            }
+          }
+
+          // Individual timber planks following the arch
+          for (let pi = 0; pi < plankCount; pi++) {
+            const t = pi / (plankCount - 1) - 0.5;
+            const px = t * (bLen - 0.36);
+            const archY = 0.24 + Math.cos(t * Math.PI) * 0.48;
+            const slope = -Math.sin(t * Math.PI) * 0.48 * Math.PI / bLen;
+            const plank = new THREE.Mesh(
+              new THREE.BoxGeometry((bLen / plankCount) * 0.84, 0.075, bDep - 0.16),
+              getMat(pi % 2 === 0 ? '#9c683d' : '#8a5934', 0.68),
+            );
+            plank.position.set(px, archY + 0.04, 0);
+            plank.rotation.z = Math.atan(slope);
+            plank.castShadow = true;
+            plank.receiveShadow = true;
+            g.add(plank);
+          }
+        } else if (item.kind === 'gazebo') {
+          // Gazebo / Saung Baca (stone plinth + wooden pillars + joglo shingle roof + benches + reading table + hanging lantern)
+          const gw = Math.max(3.0, w);
+          const gd = Math.max(3.0, d);
+          const floorH = 0.32;
+
+          // Raised stone plinth with timber floor deck & entry step
+          addBox(g, gw, floorH, gd, '#9d9588', 0, 0, 0, true, 0.72);
+          addBox(g, gw - 0.24, 0.08, gd - 0.24, '#8f5d38', 0, floorH, 0, true, 0.62);
+          addBox(g, 1.5, 0.16, 0.44, '#b5ada0', 0, 0, gd / 2 + 0.18, true, 0.68);
+
+          // 4 main carved pillars with decorative stone bases & corner braces
+          const colX = gw / 2 - 0.42;
+          const colZ = gd / 2 - 0.42;
+          const colH = 2.45;
+          for (const sx of [-1, 1] as const) {
+            for (const sz of [-1, 1] as const) {
+              addBox(g, 0.34, 0.24, 0.34, '#c7bfb2', sx * colX, floorH + 0.06, sz * colZ, true, 0.62);
+              addBox(g, 0.22, colH, 0.22, '#623c24', sx * colX, floorH + 0.28, sz * colZ, true, 0.56);
+              // Railing skirt on left/right/back edges
+              if (sz === -1) {
+                addBox(g, 0.1, 0.58, 0.1, '#6c4429', sx * colX, floorH + 0.28, 0, false, 0.56);
+              }
+            }
+          }
+          // Back & side wooden benches inside
+          addBox(g, gw - 1.0, 0.11, 0.52, '#a36b3e', 0, floorH + 0.46, -colZ + 0.28, true, 0.55);
+          addBox(g, 0.52, 0.11, gd - 1.3, '#a36b3e', -colX + 0.28, floorH + 0.46, -0.1, true, 0.55);
+          addBox(g, 0.52, 0.11, gd - 1.3, '#a36b3e', colX - 0.28, floorH + 0.46, -0.1, true, 0.55);
+          // Backrest rail
+          addBox(g, gw - 0.84, 0.1, 0.09, '#623c24', 0, floorH + 0.86, -colZ, true, 0.56);
+          addBox(g, 0.09, 0.1, gd - 0.84, '#623c24', -colX, floorH + 0.86, 0, true, 0.56);
+          addBox(g, 0.09, 0.1, gd - 0.84, '#623c24', colX, floorH + 0.86, 0, true, 0.56);
+
+          // Low wooden reading table with colorful open books
+          addBox(g, 1.35, 0.1, 0.9, '#7a4a2a', 0, floorH + 0.58, 0.15, true, 0.52);
+          addBox(g, 0.1, 0.52, 0.1, '#52301b', -0.5, floorH + 0.08, -0.18, false);
+          addBox(g, 0.1, 0.52, 0.1, '#52301b', 0.5, floorH + 0.08, -0.18, false);
+          addBox(g, 0.1, 0.52, 0.1, '#52301b', -0.5, floorH + 0.08, 0.48, false);
+          addBox(g, 0.1, 0.52, 0.1, '#52301b', 0.5, floorH + 0.08, 0.48, false);
+          addBox(g, 0.34, 0.06, 0.26, '#e04f3e', -0.26, floorH + 0.68, 0.12, false, 0.5);
+          addBox(g, 0.3, 0.06, 0.24, '#2f72ba', 0.22, floorH + 0.68, 0.22, false, 0.5);
+          addBox(g, 0.14, 0.12, 0.14, '#f8f3e8', 0.34, floorH + 0.68, -0.1, false, 0.3);
+
+          // Roof beam frame + tiered joglo terracotta roof
+          const eavesY = floorH + colH + 0.2;
+          addBox(g, gw + 0.18, 0.16, gd + 0.18, '#54331d', 0, eavesY - 0.06, 0, true, 0.58);
+          const lowerRoofGeo = new THREE.ConeGeometry(Math.max(gw, gd) * 0.78, 1.05, 4);
+          decorTempGeos.push(lowerRoofGeo);
+          const lowerRoof = new THREE.Mesh(lowerRoofGeo, getMat('#b65336', 0.66));
+          lowerRoof.rotation.y = Math.PI / 4;
+          lowerRoof.position.set(0, eavesY + 0.55, 0);
+          lowerRoof.castShadow = true;
+          lowerRoof.receiveShadow = true;
+          g.add(lowerRoof);
+
+          const upperRoofGeo = new THREE.ConeGeometry(Math.max(gw, gd) * 0.38, 0.92, 4);
+          decorTempGeos.push(upperRoofGeo);
+          const upperRoof = new THREE.Mesh(upperRoofGeo, getMat('#9a3f28', 0.62));
+          upperRoof.rotation.y = Math.PI / 4;
+          upperRoof.position.set(0, eavesY + 1.24, 0);
+          upperRoof.castShadow = true;
+          g.add(upperRoof);
+
+          // Decorative brass roof finial
+          const finial = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.34, 8), getMat('#d4a742', 0.25, 0.85));
+          finial.position.set(0, eavesY + 1.82, 0);
+          g.add(finial);
+
+          // Hanging warm lantern inside ceiling
+          const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 6), getMat('#2c3038', 0.5));
+          cord.position.set(0, eavesY - 0.18, 0);
+          g.add(cord);
+          const gzBulb = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 8), lampBulbMat);
+          gzBulb.position.set(0, eavesY - 0.44, 0);
+          g.add(gzBulb);
+          const gzHalo = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), lampHaloMat);
+          gzHalo.position.set(0, eavesY - 0.44, 0);
+          g.add(gzHalo);
+        } else if (item.kind === 'pergola') {
+          // Pergola Tanaman Rambat (stone-base white pillars + timber slats + vines & bougainvillea blossoms + garden benches)
+          const pw = Math.max(3.0, w);
+          const pd = Math.max(1.8, d);
+          const colH = 2.35;
+
+          // Subtle paver base
+          addBox(g, pw, 0.05, pd, '#cdc5b6', 0, 0, 0, false, 0.78);
+
+          for (const sx of [-1, 1] as const) {
+            for (const sz of [-1, 1] as const) {
+              const px = sx * (pw / 2 - 0.28);
+              const pz = sz * (pd / 2 - 0.22);
+              addBox(g, 0.34, 0.32, 0.34, '#aca497', px, 0.04, pz, true, 0.68);
+              addBox(g, 0.2, colH, 0.2, '#f1ece2', px, 0.36, pz, true, 0.52);
+            }
+          }
+
+          // Main longitudinal beams & transverse slats
+          for (const sz of [-1, 1] as const) {
+            addBox(g, pw + 0.32, 0.16, 0.16, '#6e4527', 0, colH + 0.26, sz * (pd / 2 - 0.22), true, 0.56);
+          }
+          const slatCount = Math.max(6, Math.floor(pw * 1.9));
+          for (let si = 0; si < slatCount; si++) {
+            const sx = -pw / 2 + 0.15 + (si / (slatCount - 1)) * (pw - 0.3);
+            addBox(g, 0.1, 0.12, pd + 0.34, '#845534', sx, colH + 0.42, 0, true, 0.58);
+          }
+
+          // Lush climbing vines & bougainvillea flower clusters across rafters
+          const blossomPalette = ['#e11d74', '#ec4899', '#a855f7', '#f43f5e'];
+          for (let vi = 0; vi < Math.max(10, Math.floor(pw * 3)); vi++) {
+            const vx = -pw / 2 + 0.35 + ((vi * 1.37) % Math.max(0.8, pw - 0.7));
+            const vz = (((vi * 0.53) % 1) - 0.5) * (pd - 0.1);
+            const green = vi % 2 === 0 ? '#3e7c3a' : '#539947';
+            const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28 + (vi % 3) * 0.06, 0), getMat(green, 0.68));
+            leaf.scale.set(1.2, 0.62, 1.0);
+            leaf.position.set(vx, colH + 0.54, vz);
+            leaf.castShadow = true;
+            g.add(leaf);
+            if (vi % 2 === 0) {
+              const fl = new THREE.Mesh(
+                new THREE.SphereGeometry(0.13, 7, 6),
+                getMat(blossomPalette[vi % blossomPalette.length], 0.52),
+              );
+              fl.position.set(vx + 0.12, colH + 0.66, vz + 0.08);
+              g.add(fl);
+            }
+            if (vi % 5 === 0) {
+              // Hanging vine tendril
+              addBox(g, 0.12, 0.56, 0.12, '#4d8d41', vx, colH - 0.06, vz > 0 ? pd / 2 - 0.12 : -(pd / 2 - 0.12), false, 0.65);
+            }
+          }
+
+          // Two wooden benches tucked neatly beneath the shade
+          for (const bx of [-pw * 0.24, pw * 0.24]) {
+            addBox(g, 1.32, 0.09, 0.44, '#9a653a', bx, 0.42, 0, true, 0.55);
+            addBox(g, 0.1, 0.4, 0.36, '#48423c', bx - 0.52, 0.05, 0, false);
+            addBox(g, 0.1, 0.4, 0.36, '#48423c', bx + 0.52, 0.05, 0, false);
+          }
+        } else if (item.kind === 'monumen') {
+          // Tugu / Monumen Prestasi (stepped marble plinth + brass open book & globe + circular flower bed)
+          const rad = Math.min(w, d) * 0.48;
+          const bedGeo = new THREE.CylinderGeometry(rad, rad * 1.04, 0.2, 6);
+          decorTempGeos.push(bedGeo);
+          const bed = new THREE.Mesh(bedGeo, getMat('#4b8543', 0.68));
+          bed.position.set(0, 0.1, 0);
+          bed.receiveShadow = true;
+          g.add(bed);
+
+          // Curb stones around flower bed
+          const mCurbGeo = new THREE.TorusGeometry(rad * 0.96, 0.09, 6, 6);
+          decorTempGeos.push(mCurbGeo);
+          const mCurb = new THREE.Mesh(mCurbGeo, getMat('#d2ccc0', 0.55));
+          mCurb.rotation.x = Math.PI / 2;
+          mCurb.position.set(0, 0.19, 0);
+          g.add(mCurb);
+
+          // Marigolds ringing the monument base
+          for (let mi = 0; mi < 12; mi++) {
+            const ang = (mi / 12) * Math.PI * 2;
+            const mx = Math.cos(ang) * (rad * 0.72);
+            const mz = Math.sin(ang) * (rad * 0.72);
+            addBox(g, 0.16, 0.14, 0.16, mi % 2 === 0 ? '#f59e0b' : '#f43f5e', mx, 0.2, mz, false, 0.5);
+          }
+
+          // Stepped marble plinth & brass plaque
+          addBox(g, 1.32, 0.24, 1.32, '#e2ddd2', 0, 0.18, 0, true, 0.45);
+          addBox(g, 0.94, 1.05, 0.94, '#ede8df', 0, 0.42, 0, true, 0.36);
+          const plaqueMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(0.68, 0.44, 0.06),
+            getMat('#d4a742', 0.28, 0.78),
+          );
+          plaqueMesh.position.set(0, 0.94, 0.48);
+          g.add(plaqueMesh);
+          addBox(g, 1.06, 0.12, 1.06, '#cfcac0', 0, 1.46, 0, true, 0.38);
+
+          // Brass sculpture: sculpted pedestal ring + globe + crowning star
+          const sBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 0.22, 12), getMat('#c89c3b', 0.26, 0.85));
+          sBase.position.set(0, 1.68, 0);
+          sBase.castShadow = true;
+          g.add(sBase);
+
+          // Open book wings
+          const bookMat = getMat('#fffcf5', 0.4);
+          const leftPage = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.32), bookMat);
+          leftPage.position.set(-0.2, 1.84, 0);
+          leftPage.rotation.z = 0.28;
+          g.add(leftPage);
+          const rightPage = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.32), bookMat);
+          rightPage.position.set(0.2, 1.84, 0);
+          rightPage.rotation.z = -0.28;
+          g.add(rightPage);
+
+          // Globe floating on brass cradle
+          const globe = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 12), getMat('#2c7fb8', 0.25, 0.35));
+          globe.position.set(0, 2.26, 0);
+          globe.castShadow = true;
+          g.add(globe);
+          const orbit = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.03, 6, 20), getMat('#d4a742', 0.22, 0.88));
+          orbit.rotation.x = 0.55;
+          orbit.rotation.y = 0.4;
+          orbit.position.set(0, 2.26, 0);
+          g.add(orbit);
+          const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), getMat('#facc15', 0.18, 0.9));
+          star.position.set(0, 2.74, 0);
+          g.add(star);
         }
 
         const hitHeight =
           item.kind === 'gerbang'
             ? 5.2
-            : item.kind === 'pohon'
-              ? 3.3
-              : item.kind === 'tiang_bendera'
-                ? 4.8
-                : item.kind === 'lampu_taman' || item.kind === 'parkir_sepeda'
-                  ? 2.6
-                  : item.kind === 'papan_nama'
-                    ? 2.2
-                    : item.kind === 'pagar'
-                      ? 1.7
-                  : item.kind === 'bedeng_bunga' || item.kind === 'tong_sampah'
-                    ? 0.9
-                    : item.kind === 'jalan' ||
-                        item.kind === 'lapangan_bola' ||
-                        item.kind === 'lapangan_basket' ||
-                        item.kind === 'lapangan_voli' ||
-                        item.kind === 'lapangan_upacara' ||
-                        item.kind === 'kolam_ikan' ||
-                        item.kind === 'taman'
-                      ? 0.55
-                      : 3.4;
+            : item.kind === 'gazebo'
+              ? 4.6
+              : item.kind === 'monumen' || item.kind === 'pergola'
+                ? 3.1
+                : item.kind === 'pohon'
+                  ? 3.3
+                  : item.kind === 'tiang_bendera'
+                    ? 4.8
+                    : item.kind === 'lampu_taman' || item.kind === 'parkir_sepeda'
+                      ? 2.6
+                      : item.kind === 'air_mancur'
+                        ? 2.4
+                        : item.kind === 'jembatan_kayu'
+                          ? 1.7
+                          : item.kind === 'papan_nama'
+                            ? 2.2
+                            : item.kind === 'pagar'
+                              ? 1.7
+                              : item.kind === 'bedeng_bunga' || item.kind === 'tong_sampah' || item.kind === 'gorong_gorong'
+                                ? 0.9
+                                : item.kind === 'jalan' ||
+                                    item.kind === 'lapangan_bola' ||
+                                    item.kind === 'lapangan_basket' ||
+                                    item.kind === 'lapangan_voli' ||
+                                    item.kind === 'lapangan_upacara' ||
+                                    item.kind === 'kolam_ikan' ||
+                                    item.kind === 'taman'
+                                  ? 0.55
+                                  : 3.4;
         const hitBox = new THREE.Mesh(
           new THREE.BoxGeometry(w, hitHeight, d),
           new THREE.MeshBasicMaterial({ visible: false }),
@@ -3058,8 +5386,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         female: boolean;
         glasses: boolean;
         scale: number;
-        rightProp?: 'book' | 'pen' | 'pencil' | 'stopwatch' | 'soccer' | 'none';
-        leftProp?: 'handbag_black' | 'handbag_red' | 'clipboard' | 'none';
+        rightProp?: 'book' | 'pen' | 'pencil' | 'stopwatch' | 'soccer' | 'broom' | 'none';
+        leftProp?: 'handbag_black' | 'handbag_red' | 'clipboard' | 'watering_can' | 'none';
         backpackColor?: string;
       }) {
         const group = new THREE.Group();
@@ -3080,7 +5408,9 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
                 ? '#1a1c22'
                 : opts.uniform === 'pjok'
                   ? '#1b355a'
-                  : '#b82420'; // SD Merah-Putih skirt/shorts
+                  : opts.uniform === 'penjaga'
+                    ? '#2f3742'
+                    : '#b82420'; // SD Merah-Putih skirt/shorts
 
         const isSkirt =
           opts.female &&
@@ -3090,7 +5420,9 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
 
         const legsMat = getMat(legsColor, 0.36, 0.04);
         const shoeMat = getMat(
-          opts.uniform === 'khaki' || opts.uniform === 'kepsek' ? '#4a2e1b' : '#18191f',
+          opts.uniform === 'khaki' || opts.uniform === 'kepsek' || opts.uniform === 'penjaga'
+            ? '#4a2e1b'
+            : '#18191f',
           0.32,
           0.06,
         );
@@ -3188,7 +5520,9 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
                 ? '#f6f5f0'
                 : opts.uniform === 'pjok'
                   ? '#1b355a'
-                  : '#f8fafc';
+                  : opts.uniform === 'penjaga'
+                    ? '#2c6e58'
+                    : '#f8fafc';
         const torsoBaseMat = getMat(torsoBaseColor, 0.34, 0.04);
 
         const torso = new THREE.Mesh(legoTorsoGeo, torsoBaseMat);
@@ -3401,6 +5735,31 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
               ball.position.set(0.03, 0.03, 0.07);
               ball.castShadow = true;
               handAnchor.add(ball);
+            } else if (opts.rightProp === 'broom') {
+              // Sapu ijuk / Indonesian yard broom held by Penjaga Sekolah
+              const broomGroup = new THREE.Group();
+              broomGroup.position.set(0.02, -0.1, 0.08);
+              broomGroup.rotation.x = 0.25;
+              const stick = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.022, 0.022, 1.05, 8),
+                getMat('#b07d44', 0.52),
+              );
+              stick.position.y = 0.06;
+              stick.castShadow = true;
+              const collar = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.055, 0.036, 0.08, 8),
+                getMat('#dc2626', 0.45),
+              );
+              collar.position.y = -0.44;
+              const bristles = new THREE.Mesh(
+                new THREE.ConeGeometry(0.14, 0.28, 10),
+                getMat('#c49d56', 0.8),
+              );
+              bristles.position.y = -0.58;
+              bristles.scale.set(1.25, 1.0, 0.48);
+              bristles.castShadow = true;
+              broomGroup.add(stick, collar, bristles);
+              handAnchor.add(broomGroup);
             }
           } else {
             if (opts.leftProp === 'handbag_black' || opts.leftProp === 'handbag_red') {
@@ -3446,6 +5805,34 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
               board.castShadow = true;
               cb.add(board, sheet, clip);
               handAnchor.add(cb);
+            } else if (opts.leftProp === 'watering_can') {
+              // Gembor / watering can for Penjaga Sekolah garden care
+              const can = new THREE.Group();
+              can.position.set(-0.03, -0.1, 0.08);
+              const body = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.11, 0.125, 0.2, 10),
+                getMat('#16a34a', 0.4),
+              );
+              body.castShadow = true;
+              const spout = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.018, 0.032, 0.24, 8),
+                getMat('#15803d', 0.42),
+              );
+              spout.position.set(0, 0.03, 0.17);
+              spout.rotation.x = 0.85;
+              const rose = new THREE.Mesh(
+                new THREE.SphereGeometry(0.036, 8, 8),
+                getMat('#facc15', 0.35),
+              );
+              rose.position.set(0, 0.1, 0.26);
+              const handle = new THREE.Mesh(
+                new THREE.TorusGeometry(0.09, 0.015, 6, 12, Math.PI),
+                getMat('#15803d', 0.42),
+              );
+              handle.rotation.y = Math.PI / 2;
+              handle.position.y = 0.09;
+              can.add(body, spout, rose, handle);
+              handAnchor.add(can);
             }
           }
 
@@ -3568,6 +5955,29 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
             const sideburn = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.11, 0.065), hairMat);
             sideburn.position.set(side * 0.186, 0.25, 0.035);
             headGroup.add(sideburn);
+          }
+          if (opts.uniform === 'penjaga') {
+            // Distinctive dark-emerald peaked cap for Penjaga Sekolah
+            const capMat = getMat('#1f5a44', 0.42);
+            const capDome = new THREE.Mesh(
+              new THREE.SphereGeometry(0.228, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
+              capMat,
+            );
+            capDome.position.set(0, 0.305, 0);
+            capDome.castShadow = true;
+            const capBand = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.228, 0.228, 0.045, 18),
+              getMat('#f5b731', 0.4),
+            );
+            capBand.position.set(0, 0.312, 0);
+            const capVisor = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.18, 0.20, 0.03, 14, 1, false, -Math.PI * 0.5, Math.PI),
+              getMat('#163f30', 0.42),
+            );
+            capVisor.position.set(0, 0.305, 0.175);
+            capVisor.rotation.x = 0.08;
+            capVisor.scale.set(1.05, 1.0, 0.85);
+            headGroup.add(capDome, capBand, capVisor);
           }
         } else if (opts.uniform === 'pjok') {
           // Sculpted Female PJOK Hair with high back bun (matching Image 1 left)
@@ -4102,6 +6512,13 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         dragTargets.length = 0;
         monitors.length = 0;
         flagPivots.length = 0;
+        fountainAnims.length = 0;
+        culvertAnims.length = 0;
+        waterGlowMats.length = 0;
+        decorTempMats.forEach((m) => m.dispose());
+        decorTempMats.length = 0;
+        decorTempGeos.forEach((geo) => geo.dispose());
+        decorTempGeos.length = 0;
         gateSigns.forEach((gs) => gs.tex.dispose());
         gateSigns.length = 0;
         signMaterials.forEach((m) => m.dispose());
@@ -4134,38 +6551,43 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         }
 
         for (const teacher of nextTeachers) {
-          const bGroup =
-            campusGroupMap.get(teacher.buildingId) ||
-            campusGroupMap.get('b-ruang-guru') ||
-            Array.from(campusGroupMap.values())[0];
-          if (bGroup) {
-            buildDeskInsideBuilding(bGroup, teacher);
-          }
-
-          const worldDesk = getTeacherDeskWorldTransform(teacher, items);
           const uniform = resolveUniformStyle(
             teacher,
             propsRef.current.uniformTeacher,
             propsRef.current.uniformPjok,
           );
-          const rightProp: 'book' | 'pen' | 'pencil' | 'stopwatch' | 'soccer' | 'none' =
-            uniform === 'pjok'
-              ? teacher.hijab
-                ? 'soccer'
-                : teacher.gender === 'male'
-                  ? 'stopwatch'
+          const isPenjaga = uniform === 'penjaga';
+          const bGroup =
+            campusGroupMap.get(teacher.buildingId) ||
+            campusGroupMap.get('b-ruang-guru') ||
+            Array.from(campusGroupMap.values())[0];
+          if (bGroup && !isPenjaga) {
+            buildDeskInsideBuilding(bGroup, teacher);
+          }
+
+          const worldDesk = getTeacherDeskWorldTransform(teacher, items);
+          const rightProp: 'book' | 'pen' | 'pencil' | 'stopwatch' | 'soccer' | 'broom' | 'none' =
+            isPenjaga
+              ? 'broom'
+              : uniform === 'pjok'
+                ? teacher.hijab
+                  ? 'soccer'
+                  : teacher.gender === 'male'
+                    ? 'stopwatch'
+                    : 'none'
+                : uniform === 'kepsek' || uniform === 'khaki'
+                  ? 'pen'
+                  : 'book';
+          const leftProp: 'handbag_black' | 'handbag_red' | 'clipboard' | 'watering_can' | 'none' =
+            isPenjaga
+              ? 'watering_can'
+              : uniform === 'pjok'
+                ? teacher.gender === 'female' && !teacher.hijab
+                  ? 'clipboard'
                   : 'none'
-              : uniform === 'kepsek' || uniform === 'khaki'
-                ? 'pen'
-                : 'book';
-          const leftProp: 'handbag_black' | 'handbag_red' | 'clipboard' | 'none' =
-            uniform === 'pjok'
-              ? teacher.gender === 'female' && !teacher.hijab
-                ? 'clipboard'
-                : 'none'
-              : teacher.gender === 'female'
-                ? 'handbag_black'
-                : 'none';
+                : teacher.gender === 'female'
+                  ? 'handbag_black'
+                  : 'none';
 
           const human = buildLegoMinifigure({
             uniform,
@@ -4215,7 +6637,10 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
 
         spawnStudentsAndSports(items, propsRef.current.studentCount);
 
-        // Position pooled night PointLights dynamically at garden lamps + key indoor rooms & hubs
+        // Position pooled night PointLights dynamically at entrance gate, nameplate, garden lamps & key rooms
+        const gateAndSignAnchors = items.filter(
+          (i) => i.kind === 'gerbang' || i.kind === 'papan_nama',
+        );
         const lampAnchors = items.filter((i) => i.kind === 'lampu_taman');
         const roomAnchors = items.filter((i) =>
           [
@@ -4227,7 +6652,6 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
             'kantin',
             'perpustakaan',
             'musholla',
-            'gerbang',
             'uks',
             'aula',
             'kelas',
@@ -4244,10 +6668,16 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           { x: 8, y: 2.3, z: -11.0, role: 'room' },
         ];
         const combinedAnchors: { x: number; y: number; z: number; role: 'lamp' | 'room' }[] = [
+          ...gateAndSignAnchors.map((gItem) => ({
+            x: gItem.x,
+            y: gItem.kind === 'gerbang' ? 4.4 : 2.35,
+            z: gItem.z,
+            role: 'lamp' as const,
+          })),
           ...lampAnchors.slice(0, 10).map((l) => ({ x: l.x, y: 2.85, z: l.z, role: 'lamp' as const })),
           ...roomAnchors.map((r) => ({
             x: r.x,
-            y: r.kind === 'gerbang' ? 2.1 : r.kind === 'kantin' ? 2.25 : 2.3,
+            y: r.kind === 'kantin' ? 2.25 : 2.3,
             z: r.z,
             role: 'room' as const,
           })),
@@ -4394,96 +6824,249 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
       }
 
       let lastAtmosphereHour = -999;
+      let visualHour = ((propsRef.current.clockHour % 24) + 24) % 24;
       let curNightFactor = 0;
       function applyDayNightAtmosphere(hour: number) {
-        if (Math.abs(hour - lastAtmosphereHour) < 0.002) return;
+        if (lastAtmosphereHour >= 0) {
+          let hDiff = hour - lastAtmosphereHour;
+          if (hDiff > 12) hDiff -= 24;
+          if (hDiff < -12) hDiff += 24;
+          if (Math.abs(hDiff) < 0.001) return;
+        }
         lastAtmosphereHour = hour;
         const h = ((hour % 24) + 24) % 24;
         const nightFactor = computeNightFactor(h);
         curNightFactor = nightFactor;
 
-        if (h < 5.0 || h >= 19.2) {
+        // 1. Sky Horizon & Zenith Gradients across Pagi / Siang / Sore / Malam (exact match with KecamatanDiorama3D)
+        if (h < 5.0 || h >= 19.6) {
           _skyColor.copy(COL_NIGHT);
-          _sunColor.copy(SUN_MOON);
+          _zenithColor.copy(ZENITH_NIGHT);
         } else if (h < 6.5) {
           const t = (h - 5.0) / 1.5;
           _skyColor.copy(COL_NIGHT).lerp(COL_DAWN, t);
-          _sunColor.copy(SUN_MOON).lerp(SUN_MORNING, t);
-        } else if (h < 10.5) {
-          const t = (h - 6.5) / 4.0;
-          _skyColor.copy(COL_DAWN).lerp(COL_MORNING, Math.min(1, t * 2));
-          _sunColor.copy(SUN_MORNING).lerp(SUN_NOON, t);
+          _zenithColor.copy(ZENITH_NIGHT).lerp(ZENITH_DAWN, t);
+        } else if (h < 8.5) {
+          const t = (h - 6.5) / 2.0;
+          _skyColor.copy(COL_DAWN).lerp(COL_MORNING, t);
+          _zenithColor.copy(ZENITH_DAWN).lerp(ZENITH_MORNING, t);
+        } else if (h < 11.0) {
+          const t = (h - 8.5) / 2.5;
+          _skyColor.copy(COL_MORNING).lerp(COL_NOON, t);
+          _zenithColor.copy(ZENITH_MORNING).lerp(ZENITH_NOON, t);
         } else if (h < 15.5) {
           _skyColor.copy(COL_NOON);
-          _sunColor.copy(SUN_NOON);
+          _zenithColor.copy(ZENITH_NOON);
         } else if (h < 17.6) {
           const t = (h - 15.5) / 2.1;
           _skyColor.copy(COL_NOON).lerp(COL_SUNSET, t);
-          _sunColor.copy(SUN_NOON).lerp(SUN_SUNSET, t);
+          _zenithColor.copy(ZENITH_NOON).lerp(ZENITH_SUNSET, t);
+        } else if (h < 18.6) {
+          const t = (h - 17.6) / 1.0;
+          _skyColor.copy(COL_SUNSET).lerp(COL_DUSK, t);
+          _zenithColor.copy(ZENITH_SUNSET).lerp(ZENITH_DUSK, t);
         } else {
-          const t = (h - 17.6) / 1.6;
-          _skyColor.copy(COL_SUNSET).lerp(COL_DUSK, Math.min(1, t * 1.1));
-          _skyColor.lerp(COL_NIGHT, Math.max(0, (t - 0.35) / 0.65));
-          _sunColor.copy(SUN_SUNSET).lerp(SUN_MOON, t);
+          const t = (h - 18.6) / 1.0;
+          _skyColor.copy(COL_DUSK).lerp(COL_NIGHT, t);
+          _zenithColor.copy(ZENITH_DUSK).lerp(ZENITH_NIGHT, t);
         }
+
+        // 2. Solar / Lunar Arc Position & Glow (exact match with KecamatanDiorama3D)
+        const isDayArc = h >= 5.2 && h <= 18.8;
+        if (isDayArc) {
+          const dayT = (h - 5.2) / 13.6;
+          const arcAngle = dayT * Math.PI;
+          const dirX = Math.cos(arcAngle) * 56;
+          const dirY = Math.max(11, Math.sin(arcAngle) * 58);
+          const dirZ = -34 + dayT * 52;
+          sun.position.set(dirX, dirY, dirZ);
+
+          _sunSkyDir.set(Math.cos(arcAngle) * 140, Math.sin(arcAngle) * 125 - 4, -82 + dayT * 95);
+          sunMesh.position.copy(_sunSkyDir);
+          sunMesh.visible = true;
+          sunMesh.scale.setScalar(1);
+          _sunSkyDir.normalize();
+
+          if (h < 9.5) {
+            _sunColor.copy(SUN_MORNING).lerp(SUN_NOON, Math.max(0, (h - 6.0) / 3.5));
+            _sunGlowColor.copy(SUN_MORNING);
+          } else if (h < 15.5) {
+            _sunColor.copy(SUN_NOON);
+            _sunGlowColor.copy(SUN_MORNING);
+          } else {
+            const sunsetT = Math.min(1, (h - 15.5) / 2.2);
+            _sunColor.copy(SUN_NOON).lerp(SUN_SUNSET, sunsetT);
+            _sunGlowColor.copy(SUN_SUNSET);
+          }
+          const horizonPeak = Math.max(
+            h < 8.5 ? Math.max(0, 1 - Math.abs(h - 6.4) / 1.8) : 0,
+            h > 15.2 ? Math.max(0, 1 - Math.abs(h - 17.3) / 1.8) : 0,
+          );
+          skyDomeMat.uniforms.uSunGlowStrength.value = 0.28 + horizonPeak * 0.68;
+          sunHaloMat.color.copy(_sunColor);
+          sunHaloMat.opacity = (0.52 + horizonPeak * 0.35) * (1 - nightFactor * 0.65);
+          sun.color.copy(_sunColor).lerp(SUN_MOON, nightFactor * 0.7);
+          sun.intensity = THREE.MathUtils.lerp(1.18, 0.38, nightFactor) - horizonPeak * 0.12;
+        } else {
+          sun.position.set(-40, 48, -42);
+          sunMesh.visible = false;
+          skyDomeMat.uniforms.uSunGlowStrength.value = 0.0;
+          sunHaloMat.opacity = 0.0;
+          sun.color.copy(SUN_MOON);
+          sun.intensity = 0.38;
+        }
+
+        // Moon & Starfield
+        const moonVisible = h >= 17.2 || h <= 7.0;
+        moonMesh.visible = moonVisible;
+        if (moonMesh.visible) {
+          const mProg = h >= 17.2 ? (h - 17.2) / 13.8 : (h + 6.8) / 13.8;
+          const mArc = Math.max(0.12, Math.min(Math.PI - 0.12, mProg * Math.PI));
+          moonMesh.position.set(-Math.cos(mArc) * 118, 24 + Math.sin(mArc) * 74, -98);
+          moonHaloMat.opacity = nightFactor * 0.85;
+        } else {
+          moonHaloMat.opacity = 0;
+        }
+
+        const starOpacity = Math.max(0, (nightFactor - 0.14) / 0.86);
+        starMat.opacity = starOpacity * 0.92;
+
+        // 3. Sky Dome, Background, Fog & Environmental Balance (exact match with KecamatanDiorama3D)
+        skyDomeMat.uniforms.uTopColor.value.copy(_zenithColor);
+        skyDomeMat.uniforms.uHorizonColor.value.copy(_skyColor);
+        skyDomeMat.uniforms.uSunDir.value.copy(_sunSkyDir);
+        skyDomeMat.uniforms.uSunGlowColor.value.copy(_sunGlowColor);
 
         (scene.background as THREE.Color).copy(_skyColor);
         sceneFog.color.copy(_skyColor);
-        sceneFog.density = 0.004 + nightFactor * 0.0042;
-        scene.environmentIntensity = 1.0 - nightFactor * 0.92;
-        renderer.toneMappingExposure = 1.05 - nightFactor * 0.09;
-        horizonGridMat.opacity = 0.54 - nightFactor * 0.5;
+        const morningMist = h >= 5.5 && h <= 8.5 ? Math.max(0, 1 - Math.abs(h - 7.0) / 1.5) : 0;
+        sceneFog.near = 112 - morningMist * 18 - nightFactor * 16;
+        sceneFog.far = 250 - morningMist * 24 - nightFactor * 30;
 
-        if (h >= 5.5 && h <= 18.5) {
-          const dayProgress = (h - 5.5) / 13.0;
-          const angle = dayProgress * Math.PI;
-          sun.position.set(Math.cos(angle) * 34, Math.max(8, Math.sin(angle) * 44), 22);
-          sun.intensity = 0.45 + Math.sin(angle) * 0.65;
-        } else {
-          sun.position.set(-20, 32, -26);
-          sun.intensity = 0.22;
-        }
-        sun.color.copy(_sunColor);
-
-        _hemiSkyColor.copy(_skyColor).lerp(COL_WHITE, 0.35 * (1 - nightFactor)).lerp(HEMI_NIGHT_SKY, nightFactor * 0.7);
+        _hemiSkyColor.copy(HEMI_DAY_SKY).lerp(HEMI_NIGHT_SKY, nightFactor);
         _hemiGroundColor.copy(HEMI_DAY_GROUND).lerp(HEMI_NIGHT_GROUND, nightFactor);
         hemi.color.copy(_hemiSkyColor);
         hemi.groundColor.copy(_hemiGroundColor);
-        hemi.intensity = 0.92 - nightFactor * 0.8;
+        hemi.intensity = THREE.MathUtils.lerp(0.48, 0.26, nightFactor);
 
         _fillColor.copy(FILL_DAY_COLOR).lerp(FILL_NIGHT_COLOR, nightFactor);
         fill.color.copy(_fillColor);
-        fill.intensity = 0.35 - nightFactor * 0.3;
+        fill.intensity = THREE.MathUtils.lerp(0.28, 0.22, nightFactor);
 
-        moonMesh.visible = nightFactor > 0.15;
-        moonHaloMat.opacity = Math.max(0, (nightFactor - 0.15) / 0.85) * 0.85;
-        starMat.opacity = Math.max(0, (nightFactor - 0.15) * 1.12);
+        scene.environmentIntensity = THREE.MathUtils.lerp(0.42, 0.14, nightFactor);
+        renderer.toneMappingExposure = THREE.MathUtils.lerp(0.9, 0.8, nightFactor);
+
+        // 4. Clouds, Valley Grass, Campus Grass & Distant Mountain Silhouettes
+        const sunsetFactor = h >= 15.6 && h <= 18.4 ? Math.max(0, 1 - Math.abs(h - 17.2) / 1.4) : 0;
+        const morningFactor = h >= 5.6 && h <= 8.8 ? Math.max(0, 1 - Math.abs(h - 7.2) / 1.6) : 0;
+
+        _cloudColor.copy(CLOUD_DAY);
+        if (morningFactor > 0) _cloudColor.lerp(CLOUD_DAWN, morningFactor * 0.72);
+        if (sunsetFactor > 0) _cloudColor.lerp(CLOUD_SUNSET, sunsetFactor * 0.88);
+        if (nightFactor > 0) _cloudColor.lerp(CLOUD_NIGHT, nightFactor * 0.92);
+        cloudMat.color.copy(_cloudColor);
+        cloudMat.emissive.copy(_sunColor);
+        cloudMat.emissiveIntensity = 0.08 * (1 - nightFactor);
+        cloudMat.opacity = THREE.MathUtils.lerp(0.84, 0.42, nightFactor);
+
+        _valleyTint.copy(VALLEY_GRASS_NOON);
+        if (morningFactor > 0) _valleyTint.lerp(VALLEY_GRASS_MORNING, morningFactor * 0.65);
+        if (sunsetFactor > 0) _valleyTint.lerp(VALLEY_GRASS_SUNSET, sunsetFactor * 0.72);
+        if (nightFactor > 0) _valleyTint.lerp(VALLEY_GRASS_NIGHT, nightFactor * 0.86);
+        outerGroundMat.color.copy(_valleyTint);
+
+        _grassColor.copy(GRASS_NOON);
+        if (morningFactor > 0) _grassColor.lerp(GRASS_MORNING, morningFactor * 0.65);
+        if (sunsetFactor > 0) _grassColor.lerp(GRASS_SUNSET, sunsetFactor * 0.72);
+        if (nightFactor > 0) _grassColor.lerp(SCHOOL_GRASS_NIGHT, nightFactor * 0.86);
+        grassBaseMat.color.copy(_grassColor);
+
+        _atmosTint.setHex(0x16243d);
+        foothillMats.forEach((fm, idx) => {
+          _baseHillCol.setHex(foothillBaseHex[idx % foothillBaseHex.length]);
+          if (sunsetFactor > 0) _baseHillCol.lerp(COL_SUNSET, sunsetFactor * 0.25);
+          fm.color.copy(_baseHillCol).lerp(_atmosTint, nightFactor * 0.72);
+        });
+        _atmosTint.setHex(0x101c33);
+        mountainMats.forEach((mm, idx) => {
+          _baseHillCol.setHex(mountainBaseHex[idx % mountainBaseHex.length]);
+          if (sunsetFactor > 0) _baseHillCol.lerp(COL_SUNSET, sunsetFactor * 0.34);
+          mm.color.copy(_baseHillCol).lerp(_atmosTint, nightFactor * 0.76);
+        });
+
+        // Subtle morning/dusk valley haze without washing out distant hills
+        const mistVisibility = Math.min(0.45, morningMist * 0.36 + sunsetFactor * 0.22 + nightFactor * 0.14);
+        mistMat.color.copy(_skyColor).lerp(COL_WHITE, 0.55 * (1 - nightFactor));
+        mistMat.opacity = mistVisibility * 0.48;
+        for (const ml of mistLayers) {
+          ml.mesh.visible = mistVisibility > 0.04;
+        }
+
+        const dayFactor = 1 - nightFactor;
+        birdGroup.visible = dayFactor > 0.15;
+        birdMat.opacity = Math.max(0, (dayFactor - 0.15) / 0.85) * 0.72;
+
+        // Golden sun-motes shimmer softly in morning & afternoon golden hour
+        const morningGolden = h >= 5.75 && h <= 9.25 ? Math.sin(((h - 5.75) / 3.5) * Math.PI) : 0;
+        const afternoonGolden = h >= 15.25 && h <= 18.15 ? Math.sin(((h - 15.25) / 2.9) * Math.PI) : 0;
+        const goldenMoteStrength = Math.max(morningGolden, afternoonGolden);
+        sunDustPoints.visible = goldenMoteStrength > 0.05;
+        sunDustMat.opacity = goldenMoteStrength * 0.55;
+
         fireflyPoints.visible = nightFactor > 0.25;
         fireflyMat.opacity = Math.max(0, (nightFactor - 0.25) / 0.75) * 0.9;
 
-        lampBulbMat.emissiveIntensity = nightFactor * 5.2;
-        lampHaloMat.opacity = nightFactor * 0.62;
-        lampConeMat.opacity = nightFactor * 0.28;
-        lampGroundPoolMat.opacity = nightFactor * 1.0;
-        windowMat.emissive.setHex(0xffc35c);
-        windowMat.emissiveIntensity = nightFactor * 2.5;
+        // 5. Night & Dusk Illumination (using smoothstep identical to KecamatanDiorama3D)
+        const lampIntensity = THREE.MathUtils.smoothstep(nightFactor, 0.08, 0.76);
+        const roadLightOn = lampIntensity > 0.02;
+        pjuBulbMat.emissiveIntensity = 0.22 + lampIntensity * 3.1;
+        pjuPoolMat.opacity = lampIntensity * 0.76;
+        for (const pp of pjuPools) {
+          pp.visible = roadLightOn;
+        }
+        carHeadMat.emissiveIntensity = 0.32 + lampIntensity * 3.1;
+        carTailMat.emissiveIntensity = 0.32 + lampIntensity * 2.5;
+        carBeamMat.opacity = lampIntensity * 0.76;
+        const showBeams = lampIntensity > 0.03;
+        for (const vb of vehicleBeams) {
+          vb.visible = showBeams;
+        }
+        cottageWinMat.emissiveIntensity = lampIntensity * 1.9;
+        dusunWinMat.emissiveIntensity = lampIntensity * 1.9;
+        pedGroup.visible = 1 - nightFactor > 0.22;
 
-        const signGlow = nightFactor * 0.48;
+        lampBulbMat.emissiveIntensity = 0.22 + lampIntensity * 4.2;
+        lampHaloMat.opacity = lampIntensity * 0.62;
+        lampConeMat.opacity = lampIntensity * 0.28;
+        lampGroundPoolMat.opacity = lampIntensity * 0.95;
+        windowMat.emissive.setHex(0xffc35c);
+        windowMat.emissiveIntensity = lampIntensity * 2.1;
+
+        const signGlow = lampIntensity * 1.05;
         for (const sm of signMaterials) {
           sm.emissiveIntensity = signGlow;
         }
+        const waterGlow = 0.08 + lampIntensity * 0.52;
+        for (const wm of waterGlowMats) {
+          wm.emissiveIntensity = waterGlow;
+        }
 
-        const lampIntensity = nightFactor * 17;
-        const roomIntensity = nightFactor * 10.5;
+        const pointLampPower = lampIntensity * 15.5;
+        const roomPower = lampIntensity * 9.5;
         for (let i = 0; i < campusNightLights.length; i++) {
           campusNightLights[i].intensity =
-            campusNightLightRoles[i] === 'lamp' ? lampIntensity : roomIntensity;
+            campusNightLightRoles[i] === 'lamp' ? pointLampPower : roomPower;
         }
       }
 
       let transCam: THREE.Vector3 | null = null;
       let transTarget: THREE.Vector3 | null = null;
       let currentRoofOpacity = 1;
+
+      let tourActive = false;
+      let tourStops: Array<{ label: string; cam: THREE.Vector3; target: THREE.Vector3 }> = [];
+      let tourIndex = 0;
+      let tourTimer = 0;
 
       const requestSoftTransition = (camPos: THREE.Vector3, targetPos: THREE.Vector3) => {
         transCam = camPos;
@@ -4501,9 +7084,92 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         );
       };
 
+      const emitTourState = () => {
+        propsRef.current.onTourStateChange?.({
+          active: tourActive,
+          label: tourActive ? tourStops[tourIndex]?.label || 'Tur Sekolah 3D' : '',
+          index: tourIndex,
+          total: tourStops.length,
+        });
+      };
+
+      const buildTourStops = () => {
+        const items = propsRef.current.campusItems;
+        const preferredKinds: Array<{ kind: CampusItem['kind']; labelPrefix: string; dist: number; angle: number }> = [
+          { kind: 'gerbang', labelPrefix: 'Gerbang Utama & Papan Sekolah', dist: 14, angle: 0.2 },
+          { kind: 'lapangan_upacara', labelPrefix: 'Lapangan Upacara & Tiang Bendera', dist: 15, angle: 0.45 },
+          { kind: 'ruang_kepsek', labelPrefix: 'Ruang Kepala Sekolah', dist: 12.5, angle: -0.35 },
+          { kind: 'ruang_guru', labelPrefix: 'Ruang Guru & Administrasi', dist: 14, angle: 0.35 },
+          { kind: 'perpustakaan', labelPrefix: 'Perpustakaan Sekolah', dist: 13, angle: 0.4 },
+          { kind: 'kelas', labelPrefix: 'Ruang Kelas Belajar', dist: 13.5, angle: -0.3 },
+          { kind: 'lab', labelPrefix: 'Laboratorium IPA & Komputer', dist: 13.5, angle: 0.35 },
+          { kind: 'musholla', labelPrefix: 'Musholla Sekolah', dist: 12.5, angle: -0.4 },
+          { kind: 'kantin', labelPrefix: 'Kantin & Taman Siswa', dist: 12.5, angle: 0.3 },
+          { kind: 'lapangan_bola', labelPrefix: 'Lapangan Olahraga & Basket', dist: 17, angle: -0.45 },
+        ];
+        const stops: Array<{ label: string; cam: THREE.Vector3; target: THREE.Vector3 }> = [];
+        const usedIds = new Set<string>();
+        for (const pref of preferredKinds) {
+          const item = items.find((it) => it.kind === pref.kind && !usedIds.has(it.id));
+          if (!item) continue;
+          usedIds.add(item.id);
+          const span = Math.max(pref.dist, Math.max(item.width, item.depth) * 1.55);
+          const camX = item.x + Math.sin(pref.angle) * span * 0.78;
+          const camZ = item.z + Math.cos(pref.angle) * span * 1.05;
+          const camY = Math.max(7.2, span * 0.66);
+          stops.push({
+            label: `${pref.labelPrefix} (${item.label})`,
+            cam: new THREE.Vector3(camX, camY, camZ),
+            target: new THREE.Vector3(item.x, 1.2, item.z),
+          });
+        }
+        stops.push({
+          label: `Panorama Kampus ${propsRef.current.schoolName}`,
+          cam: new THREE.Vector3(-1, 35, 43),
+          target: new THREE.Vector3(-1, 0, -1),
+        });
+        return stops;
+      };
+
+      const goToTourStop = (idx: number) => {
+        if (tourStops.length === 0) return;
+        tourIndex = ((idx % tourStops.length) + tourStops.length) % tourStops.length;
+        tourTimer = 0;
+        const stop = tourStops[tourIndex];
+        requestSoftTransition(stop.cam.clone(), stop.target.clone());
+        emitTourState();
+      };
+
+      const startCampusTour = () => {
+        tourStops = buildTourStops();
+        if (tourStops.length === 0) return;
+        tourActive = true;
+        goToTourStop(0);
+      };
+
+      const stopCampusTour = () => {
+        if (!tourActive) return;
+        tourActive = false;
+        transCam = null;
+        transTarget = null;
+        emitTourState();
+      };
+
+      const nextTourStop = () => {
+        if (!tourActive) {
+          startCampusTour();
+          return;
+        }
+        goToTourStop(tourIndex + 1);
+      };
+
       const cancelTransition = () => {
         transCam = null;
         transTarget = null;
+        if (tourActive) {
+          tourActive = false;
+          emitTourState();
+        }
       };
       controls.addEventListener('start', cancelTransition);
 
@@ -4530,6 +7196,9 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         updateSchoolSign,
         updateSelectionHighlight,
         requestSoftTransition,
+        startCampusTour,
+        stopCampusTour,
+        nextTourStop,
       };
 
       const raycaster = new THREE.Raycaster();
@@ -4805,7 +7474,16 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           teachersVisible: showTeachers,
         } = propsRef.current;
 
-        applyDayNightAtmosphere(curClockHour);
+        // Smooth 24-hour wrap-around damping toward active time-of-day target (matching KecamatanDiorama3D)
+        let hourDiff = curClockHour - visualHour;
+        if (hourDiff > 12) hourDiff -= 24;
+        if (hourDiff < -12) hourDiff += 24;
+        if (Math.abs(hourDiff) > 0.002) {
+          visualHour = (((visualHour + hourDiff * (1 - Math.exp(-delta * 4.5))) % 24) + 24) % 24;
+        } else {
+          visualHour = ((curClockHour % 24) + 24) % 24;
+        }
+        applyDayNightAtmosphere(visualHour);
 
         const targetRoofOpacity = wantTransparentRoof ? 0.14 : 1.0;
         currentRoofOpacity = THREE.MathUtils.damp(currentRoofOpacity, targetRoofOpacity, 7, delta);
@@ -4829,6 +7507,34 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           simClock += delta;
           for (const fp of flagPivots) {
             fp.rotation.y = Math.sin(simClock * 3.1) * 0.24;
+          }
+          // Animate fountain plumes, arcing droplet sprays & expanding water ripples
+          for (const fa of fountainAnims) {
+            for (const jet of fa.jets) {
+              const pulse = 1 + Math.sin(simClock * 7.5) * 0.14;
+              jet.scale.set(1 + Math.cos(simClock * 6.0) * 0.08, pulse, 1 + Math.cos(simClock * 6.0) * 0.08);
+            }
+            for (const d of fa.drops) {
+              const u = (simClock * d.speed + d.phase) % 1;
+              const dist = u * d.radius;
+              const arcY = fa.baseY + 1.48 + Math.sin(u * Math.PI) * 0.65 - u * 1.46;
+              d.mesh.position.set(Math.cos(d.angle) * dist, Math.max(fa.baseY, arcY), Math.sin(d.angle) * dist);
+              const ds = 0.7 + (1 - u) * 0.45;
+              d.mesh.scale.setScalar(ds);
+            }
+            fa.ripples.forEach((rip, idx) => {
+              const u = (simClock * 0.65 + idx / fa.ripples.length) % 1;
+              const s = 0.65 + u * 3.1;
+              rip.scale.set(s, s, 1);
+            });
+          }
+          // Animate crystal-clear culvert water surface flow strips
+          for (const ca of culvertAnims) {
+            for (const st of ca.strips) {
+              const u = (simClock * st.speed * 0.22 + st.phase) % 1;
+              st.mesh.position.x = -ca.halfSpan + u * (ca.halfSpan * 2);
+              st.mesh.position.z = st.laneOffset + Math.sin(simClock * 2.4 + st.phase * 12) * 0.025;
+            }
           }
         }
 
@@ -4860,36 +7566,42 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           if (!showTeachers) return;
           const deskWorld = getTeacherDeskWorldTransform(rt.profile, curItems);
 
-          const activeTask = curTasks.find(
-            (t) => t.teacherId === rt.profile.id && t.status === 'active',
-          );
-          const reviewTask = curTasks.find(
-            (t) => t.teacherId === rt.profile.id && t.status === 'review',
-          );
-          const doneTask = curTasks.find(
-            (t) => t.teacherId === rt.profile.id && t.status === 'done',
-          );
+          const isPenjagaRt =
+            rt.profile.uniformStyle === 'penjaga' ||
+            /penjaga|kebersihan|tukang\s*kebun|pesuruh|caraka/i.test(rt.profile.role || '');
+
+          const activeTask = isPenjagaRt
+            ? undefined
+            : curTasks.find((t) => t.teacherId === rt.profile.id && t.status === 'active');
+          const reviewTask = isPenjagaRt
+            ? undefined
+            : curTasks.find((t) => t.teacherId === rt.profile.id && t.status === 'review');
+          const doneTask = isPenjagaRt
+            ? undefined
+            : curTasks.find((t) => t.teacherId === rt.profile.id && t.status === 'done');
 
           const statusKey = activeTask ? 'active' : reviewTask ? 'review' : doneTask ? 'done' : 'idle';
-          if (statusKey !== rt.lastStatus) {
-            if (statusKey === 'active') {
-              rt.sayText = activeTask?.activeStepLabel || 'Siap, kerjakan!';
+          if (!isPenjagaRt) {
+            if (statusKey !== rt.lastStatus) {
+              if (statusKey === 'active') {
+                rt.sayText = activeTask?.activeStepLabel || 'Siap, kerjakan!';
+                rt.sayVariant = 'drafting';
+                rt.sayUntil = simClock + 999;
+              } else if (statusKey === 'review') {
+                rt.sayText = 'Siap direview!';
+                rt.sayVariant = 'review';
+                rt.sayUntil = simClock + 7;
+              } else if (statusKey === 'done' && rt.lastStatus === 'review') {
+                rt.sayText = 'Selesai!';
+                rt.sayVariant = 'done';
+                rt.sayUntil = simClock + 4;
+              }
+              rt.lastStatus = statusKey;
+            } else if (activeTask && activeTask.activeStepLabel) {
+              rt.sayText = activeTask.activeStepLabel;
               rt.sayVariant = 'drafting';
               rt.sayUntil = simClock + 999;
-            } else if (statusKey === 'review') {
-              rt.sayText = 'Siap direview!';
-              rt.sayVariant = 'review';
-              rt.sayUntil = simClock + 7;
-            } else if (statusKey === 'done' && rt.lastStatus === 'review') {
-              rt.sayText = 'Selesai!';
-              rt.sayVariant = 'done';
-              rt.sayUntil = simClock + 4;
             }
-            rt.lastStatus = statusKey;
-          } else if (activeTask && activeTask.activeStepLabel) {
-            rt.sayText = activeTask.activeStepLabel;
-            rt.sayVariant = 'drafting';
-            rt.sayUntil = simClock + 999;
           }
 
           if (draggingItemId === rt.profile.buildingId) {
@@ -4897,6 +7609,82 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
             rt.z = deskWorld.seatZ;
             rt.waypoints = [];
             rt.lastRouteKey = '';
+          } else if (isPenjagaRt && cmd !== 'break' && cmd !== 'meeting') {
+            if (!isPaused && simClock >= rt.nextWanderAt) {
+              rt.nextWanderAt = simClock + 8.5 + Math.random() * 5.5;
+              const gardenTargets = curItems.filter((c) =>
+                ['taman', 'bedeng_bunga', 'pohon', 'kolam_ikan', 'air_mancur', 'pergola', 'monumen'].includes(c.kind),
+              );
+              const sweepTargets = curItems.filter((c) =>
+                ['lapangan_upacara', 'gerbang', 'parkir_sepeda', 'kantin', 'jalan', 'gorong_gorong', 'gazebo'].includes(c.kind),
+              );
+              const patrolTargets = curItems.filter((c) =>
+                ['pos_satpam', 'gerbang', 'lapangan_bola', 'kelas', 'perpustakaan', 'musholla', 'air_mancur', 'gorong_gorong', 'gazebo'].includes(c.kind),
+              );
+              const roll = Math.random();
+              if (roll < 0.36 && sweepTargets.length > 0) {
+                const target = sweepTargets[Math.floor(Math.random() * sweepTargets.length)];
+                const pt = localToWorld(
+                  target,
+                  (Math.random() - 0.5) * Math.min(2.6, target.width * 0.55),
+                  target.kind === 'gerbang' ? -1.4 : target.depth * 0.45 + 0.65,
+                );
+                planDoorwayRoute(rt, pt.wx, pt.wz, null);
+                rt.targetAngle = Math.atan2(target.x - pt.wx, target.z - pt.wz);
+                rt.caretakerTask = 'sweep';
+                rt.sayText =
+                  target.kind === 'gerbang'
+                    ? 'Menyapu area gerbang...'
+                    : target.kind === 'kantin'
+                      ? 'Membersihkan area kantin...'
+                      : 'Menyapu halaman sekolah...';
+                rt.sayVariant = 'active';
+                rt.sayUntil = simClock + 7.5;
+              } else if (roll < 0.72 && gardenTargets.length > 0) {
+                const target = gardenTargets[Math.floor(Math.random() * gardenTargets.length)];
+                const isPlant = roll >= 0.54 && target.kind !== 'kolam_ikan';
+                const pt = localToWorld(
+                  target,
+                  (Math.random() - 0.5) * Math.min(1.6, target.width * 0.4),
+                  target.depth * 0.5 + 0.72,
+                );
+                planDoorwayRoute(rt, pt.wx, pt.wz, null);
+                rt.targetAngle = Math.atan2(target.x - pt.wx, target.z - pt.wz);
+                rt.caretakerTask = isPlant ? 'plant' : 'water';
+                rt.sayText =
+                  target.kind === 'kolam_ikan'
+                    ? 'Cek kebersihan kolam ikan...'
+                    : target.kind === 'air_mancur'
+                      ? 'Cek kejernihan air mancur...'
+                      : target.kind === 'gorong_gorong'
+                        ? 'Cek aliran gorong-gorong...'
+                        : target.kind === 'gazebo'
+                          ? 'Merapikan saung literasi...'
+                          : isPlant
+                            ? 'Menanam bunga & bibit pohon...'
+                            : 'Menyiram & cek taman...';
+                rt.sayVariant = 'review';
+                rt.sayUntil = simClock + 7.5;
+              } else if (patrolTargets.length > 0) {
+                const target = patrolTargets[Math.floor(Math.random() * patrolTargets.length)];
+                const pt = localToWorld(
+                  target,
+                  (Math.random() - 0.5) * Math.min(2.0, target.width * 0.45),
+                  target.depth * 0.5 + 1.05,
+                );
+                planDoorwayRoute(rt, pt.wx, pt.wz, null);
+                rt.targetAngle = Math.atan2(target.x - pt.wx, target.z - pt.wz);
+                rt.caretakerTask = 'patrol';
+                rt.sayText =
+                  target.kind === 'pos_satpam'
+                    ? 'Cek pos & keamanan sekolah'
+                    : target.kind === 'kelas'
+                      ? 'Keliling cek ruang kelas...'
+                      : 'Patroli keliling sekolah...';
+                rt.sayVariant = 'done';
+                rt.sayUntil = simClock + 6.5;
+              }
+            }
           } else if (activeTask || cmd === 'work') {
             planDoorwayRoute(rt, deskWorld.seatX, deskWorld.seatZ, rt.profile.buildingId);
             rt.targetAngle = deskWorld.seatAngle;
@@ -4926,19 +7714,63 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           } else if (cmd === 'routine' && !isPaused && simClock >= rt.nextWanderAt) {
             rt.nextWanderAt = simClock + 7 + Math.random() * 6;
             const curH = ((propsRef.current.clockHour % 24) + 24) % 24;
+            const curDay = propsRef.current.activeDay || 'Senin';
             const nowMinutes = Math.floor(curH * 60);
             const toMin = (hhmm: string) => {
               const [hh, mm] = hhmm.split(':').map(Number);
               return Number.isFinite(hh) && Number.isFinite(mm) ? hh * 60 + mm : -1;
             };
-            const matchedSchedule = (rt.profile.schedules || []).find((slot) => {
+            const activeRosterList = (propsRef.current.weeklyRoster || []).filter((slot) => {
+              if (slot.day !== curDay) return false;
               const sMin = toMin(slot.startTime);
               const eMin = toMin(slot.endTime);
               return sMin >= 0 && eMin > sMin && nowMinutes >= sMin && nowMinutes < eMin;
             });
+            const matchedRoster =
+              activeRosterList.find((slot) => slot.teacherId === rt.profile.id) ||
+              activeRosterList.find(
+                (slot) =>
+                  !slot.teacherId &&
+                  (slot.activityType === 'upacara' || slot.activityType === 'istirahat'),
+              );
+            const fallbackSchedules = rt.profile.schedules || [];
+            const matchedSchedule =
+              fallbackSchedules.find((slot) => {
+                if (slot.day && slot.day !== curDay) return false;
+                const sMin = toMin(slot.startTime);
+                const eMin = toMin(slot.endTime);
+                return sMin >= 0 && eMin > sMin && nowMinutes >= sMin && nowMinutes < eMin;
+              }) ||
+              fallbackSchedules.find((slot) => {
+                const sMin = toMin(slot.startTime);
+                const eMin = toMin(slot.endTime);
+                return sMin >= 0 && eMin > sMin && nowMinutes >= sMin && nowMinutes < eMin;
+              });
 
-            if (matchedSchedule?.buildingId) {
-              const schedTarget = curItems.find((c) => c.id === matchedSchedule.buildingId);
+            const activeBuildingId = matchedRoster?.buildingId || matchedSchedule?.buildingId;
+            const activeLabel = matchedRoster
+              ? `${matchedRoster.subject} (${matchedRoster.gradeLevel})`
+              : matchedSchedule?.activity || '';
+
+            if (matchedRoster?.activityType === 'upacara' && upacaraItem) {
+              if (idx === kepsekIdx) {
+                const pt = localToWorld(upacaraItem, -upacaraItem.width / 2 + 1.85, 0);
+                planDoorwayRoute(rt, pt.wx, pt.wz, null);
+                rt.targetAngle = Math.PI / 2 + pt.rad;
+              } else {
+                const nonKepsekOrder = idx < kepsekIdx ? idx : idx - 1;
+                const col = nonKepsekOrder % 6;
+                const row = Math.floor(nonKepsekOrder / 6);
+                const pt = localToWorld(
+                  upacaraItem,
+                  -2.6 + col * 1.35,
+                  -upacaraItem.depth / 2 + 0.85 + row * 0.9,
+                );
+                planDoorwayRoute(rt, pt.wx, pt.wz, null);
+                rt.targetAngle = -Math.PI * 0.25 + pt.rad;
+              }
+            } else if (activeBuildingId) {
+              const schedTarget = curItems.find((c) => c.id === activeBuildingId);
               if (schedTarget) {
                 const isIndoor = WALLED_KINDS.has(schedTarget.kind);
                 const pt = localToWorld(
@@ -4948,8 +7780,8 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
                 );
                 planDoorwayRoute(rt, pt.wx, pt.wz, isIndoor ? schedTarget.id : null);
                 rt.targetAngle = (isIndoor ? Math.PI : 0) + pt.rad;
-                if (statusKey === 'idle' && Math.random() < 0.35) {
-                  rt.sayText = matchedSchedule.activity.slice(0, 26);
+                if (statusKey === 'idle' && activeLabel && Math.random() < 0.4) {
+                  rt.sayText = activeLabel.slice(0, 26);
                   rt.sayVariant = 'active';
                   rt.sayUntil = simClock + 4.5;
                 }
@@ -5036,11 +7868,11 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           if (rt.state === 'walk') {
             const swing = Math.sin(tPhase) * 0.55;
             targetLArmX = swing;
-            targetRArmX = -swing;
+            targetRArmX = isPenjagaRt ? -0.25 + swing * 0.25 : -swing;
             targetLLegX = -swing;
             targetRLegX = swing;
             targetHipsY = Math.abs(Math.sin(tPhase)) * 0.04;
-          } else if (rt.state === 'sit') {
+          } else if (rt.state === 'sit' && !isPenjagaRt) {
             targetHipsY = -0.2;
             targetLLegX = -1.2;
             targetRLegX = -1.2;
@@ -5052,6 +7884,22 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
               targetLArmX = -0.62 + Math.sin(simClock * 2 + rt.walkSeed) * 0.05;
               targetRArmX = -0.62;
               targetHeadY = Math.sin(simClock * 0.8 + rt.walkSeed) * 0.18;
+            }
+          } else if (isPenjagaRt) {
+            if (rt.caretakerTask === 'sweep') {
+              targetRArmX = -0.78 + Math.sin(simClock * 5.2 + rt.walkSeed) * 0.34;
+              targetLArmX = -0.58 + Math.sin(simClock * 5.2 + rt.walkSeed) * 0.28;
+              targetHeadY = Math.sin(simClock * 2.6 + rt.walkSeed) * 0.22;
+              rt.group.rotation.y = rt.angle + Math.sin(simClock * 5.2 + rt.walkSeed) * 0.22;
+            } else if (rt.caretakerTask === 'water' || rt.caretakerTask === 'plant') {
+              targetHipsY = rt.caretakerTask === 'plant' ? -0.14 + Math.sin(simClock * 3.0) * 0.04 : 0;
+              targetLArmX = -0.88 + Math.sin(simClock * 2.8 + rt.walkSeed) * 0.18;
+              targetRArmX = -0.35 + Math.cos(simClock * 3.2 + rt.walkSeed) * 0.12;
+              targetHeadY = Math.sin(simClock * 1.8 + rt.walkSeed) * 0.16;
+            } else {
+              targetLArmX = Math.sin(simClock * 1.6 + rt.walkSeed) * 0.06;
+              targetRArmX = -0.18;
+              targetHeadY = Math.sin(simClock * 1.6 + rt.walkSeed) * 0.55;
             }
           } else {
             targetLArmX = Math.sin(simClock * 1.4 + rt.walkSeed) * 0.04;
@@ -5249,6 +8097,53 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           f.mesh.rotation.y = Math.atan2(-Math.sin(t) * f.radiusX, Math.cos(t) * f.radiusZ) + pt.rad;
         }
 
+        if (!isPaused) {
+          for (const rv of roadVehicles) {
+            rv.group.position.x += delta * rv.speed * rv.dir;
+            if (rv.dir === 1 && rv.group.position.x > 118) rv.group.position.x = -118;
+            if (rv.dir === -1 && rv.group.position.x < -118) rv.group.position.x = 118;
+          }
+
+          for (const ml of mistLayers) {
+            if (ml.mesh.visible) {
+              ml.mesh.position.x = ml.baseX + Math.sin(simClock * 0.18 + ml.phase) * 7.5;
+            }
+          }
+
+          for (const cl of cloudClusters) {
+            cl.group.position.x += delta * cl.speed;
+            if (cl.group.position.x > 95) cl.group.position.x = -95;
+            cl.group.position.y = cl.baseY + Math.sin(simClock * 0.35 + cl.phase) * 0.32;
+          }
+
+          relayBeaconMat.emissiveIntensity =
+            0.3 + (0.45 + curNightFactor * 2.2) * (0.45 + 0.55 * Math.sin(simClock * 3.2));
+
+          if (birdGroup.visible) {
+            for (const b of soaringBirds) {
+              const bt = simClock * b.speed + b.phase;
+              const bx = b.cx + Math.cos(bt) * b.radius;
+              const bz = b.cz + Math.sin(bt) * b.radius * 0.75;
+              b.group.position.set(bx, b.y + Math.sin(bt * 1.8) * 0.45, bz);
+              b.group.rotation.y = Math.atan2(-Math.sin(bt) * b.radius, Math.cos(bt) * b.radius * 0.75);
+              const flap = Math.sin(simClock * 7.5 + b.phase) * 0.42;
+              b.leftWing.rotation.z = flap;
+              b.rightWing.rotation.z = -flap;
+            }
+          }
+
+          if (sunDustPoints.visible) {
+            for (let i = 0; i < SUN_DUST_COUNT; i++) {
+              const sd = sunDustOrigins[i];
+              const st = simClock * sd.speed + sd.phase;
+              sunDustPositions[i * 3] = sd.x + Math.sin(st) * 0.9;
+              sunDustPositions[i * 3 + 1] = sd.y + Math.sin(st * 1.4) * 0.32;
+              sunDustPositions[i * 3 + 2] = sd.z + Math.cos(st * 0.8) * 0.9;
+            }
+            sunDustPosAttr.needsUpdate = true;
+          }
+        }
+
         if (curNightFactor > 0.15) {
           starTwinkleMat.opacity =
             Math.max(0, (curNightFactor - 0.15) * 1.1) *
@@ -5311,10 +8206,17 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           }
         } else {
           controls.minDistance = 6;
+          if (tourActive) {
+            tourTimer += delta;
+            if (tourTimer >= 4.6) {
+              goToTourStop(tourIndex + 1);
+            }
+          }
           if (transCam && transTarget) {
-            camera.position.lerp(transCam, Math.min(1, delta * 6));
-            controls.target.lerp(transTarget, Math.min(1, delta * 6));
-            if (camera.position.distanceTo(transCam) < 0.1) {
+            const camAlpha = Math.min(1, delta * (tourActive ? 2.8 : 6));
+            camera.position.lerp(transCam, camAlpha);
+            controls.target.lerp(transTarget, camAlpha);
+            if (!tourActive && camera.position.distanceTo(transCam) < 0.1) {
               transCam = null;
               transTarget = null;
             }
@@ -5351,17 +8253,23 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
           const livePos =
             draggingItemId === item.id ? activeDragPos : { x: item.x, z: item.z };
           const labelY =
-            item.kind.startsWith('lapangan') || item.kind === 'kolam_ikan'
+            item.kind.startsWith('lapangan') || item.kind === 'kolam_ikan' || item.kind === 'gorong_gorong'
               ? 0.9
-              : item.kind === 'parkir_sepeda'
-                ? 2.85
-                : item.kind === 'pos_satpam'
-                  ? 3.55
-                  : item.kind === 'musholla'
-                    ? 5.4
-                    : item.kind === 'aula'
-                      ? 4.75
-                      : 4.15;
+              : item.kind === 'air_mancur'
+                ? 2.8
+                : item.kind === 'monumen'
+                  ? 3.25
+                  : item.kind === 'gazebo'
+                    ? 4.75
+                    : item.kind === 'parkir_sepeda'
+                      ? 2.85
+                      : item.kind === 'pos_satpam'
+                        ? 3.55
+                        : item.kind === 'musholla'
+                          ? 5.4
+                          : item.kind === 'aula'
+                            ? 4.75
+                            : 4.15;
 
           _projVec.set(livePos.x, labelY, livePos.z);
           _projVec.project(camera);
@@ -5487,11 +8395,16 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         matCache.forEach((m) => m.dispose());
         boxGeoCache.forEach((g) => g.dispose());
         edgesGeoCache.forEach((g) => g.dispose());
+        paverGeoCache.forEach((g) => g.dispose());
+        walkwayPaverTex.dispose();
+        walkwayPaverMat.dispose();
         legoTexCache.forEach((t) => t.dispose());
         gateSigns.forEach((gs) => gs.tex.dispose());
         signMaterials.forEach((m) => m.dispose());
         roofMaterials.forEach((m) => m.dispose());
         roofEdgeLines.forEach((m) => m.dispose());
+        decorTempMats.forEach((m) => m.dispose());
+        decorTempGeos.forEach((geo) => geo.dispose());
         studGeo.dispose();
         legoShoeHeelGeo.dispose();
         legoShoeToeGeo.dispose();
@@ -5523,6 +8436,27 @@ export const SchoolOffice3D = React.forwardRef<SchoolOffice3DHandle, SchoolOffic
         fireflyTex.dispose();
         fireflyGeo.dispose();
         fireflyMat.dispose();
+        skyDomeGeo.dispose();
+        skyDomeMat.dispose();
+        sunGeo.dispose();
+        sunMat.dispose();
+        sunHaloTex.dispose();
+        sunHaloMat.dispose();
+        cloudPuffGeo.dispose();
+        cloudPuffSideGeo.dispose();
+        cloudMat.dispose();
+        birdWingGeo.dispose();
+        birdMat.dispose();
+        sunDustGeo.dispose();
+        sunDustMat.dispose();
+        valleyGroundTex.dispose();
+        outerGroundGeo.dispose();
+        outerGroundMat.dispose();
+        mistTex.dispose();
+        beamTex.dispose();
+        pjuPoolTex.dispose();
+        sceneryGeos.forEach((g) => g.dispose());
+        sceneryMats.forEach((m) => m.dispose());
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);

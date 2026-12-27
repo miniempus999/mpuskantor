@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { CheckSquare, Sparkles, Square, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BookMarked, CalendarClock, CheckSquare, Sparkles, Square, X } from 'lucide-react';
+import { CURRICULUM_TEMPLATES, CurriculumTemplate } from '../data/curriculumTemplates';
 import {
   DOC_COMPONENTS,
   DocComponentId,
   SchoolIdentity,
   TeacherProfile,
+  WeeklyRosterEntry,
 } from '../types/school';
 
 export interface NewTaskPayload {
@@ -20,12 +22,14 @@ export interface NewTaskPayload {
   selectedComponents: DocComponentId[];
   extraInstructions: string;
   runNow: boolean;
+  useOfflineTemplate?: boolean;
 }
 
 interface TaskBuilderModalProps {
   open: boolean;
   teachers: TeacherProfile[];
   school: SchoolIdentity;
+  weeklyRoster?: WeeklyRosterEntry[];
   initialTeacherId?: string | null;
   lockedTeacherId?: string | null;
   onClose: () => void;
@@ -41,10 +45,22 @@ const MODELS = [
   'Pembelajaran Berdiferensiasi',
 ];
 
+function parseMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : 0;
+}
+
+function inferJpMinutes(gradeLevel: string, phase: string): number {
+  if (/SMA|SMK|Fase [EF]/i.test(`${gradeLevel} ${phase}`)) return 45;
+  if (/SMP|Fase D|VII|VIII|IX|Kelas [789]/i.test(`${gradeLevel} ${phase}`)) return 40;
+  return 35;
+}
+
 export function TaskBuilderModal({
   open,
   teachers,
   school,
+  weeklyRoster = [],
   initialTeacherId,
   lockedTeacherId,
   onClose,
@@ -61,6 +77,7 @@ export function TaskBuilderModal({
   const [semester, setSemester] = useState<string>(school.semesterDefault);
   const [topic, setTopic] = useState('');
   const [alokasiWaktu, setAlokasiWaktu] = useState('4 JP (2 x 35 menit per pertemuan)');
+  const [syncWithRoster, setSyncWithRoster] = useState(true);
   const [modelPembelajaran, setModelPembelajaran] = useState(MODELS[0]);
   const [selectedComponents, setSelectedComponents] = useState<DocComponentId[]>([
     'cp',
@@ -71,6 +88,47 @@ export function TaskBuilderModal({
   ]);
   const [extraInstructions, setExtraInstructions] = useState('');
   const [formError, setFormError] = useState('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [templateJenjang, setTemplateJenjang] = useState<'Semua' | 'SD' | 'SMP' | 'SMA/SMK'>('Semua');
+  const [showTemplateLibrary, setShowTemplateLibrary] = useState(false);
+
+  const rosterSummary = useMemo(() => {
+    const teachingSlots = weeklyRoster.filter(
+      (r) =>
+        r.teacherId === teacherId &&
+        r.activityType !== 'istirahat' &&
+        r.activityType !== 'upacara' &&
+        r.activityType !== 'pulang',
+    );
+    if (teachingSlots.length === 0) return null;
+
+    const cleanSubj = subject.trim().toLowerCase();
+    const subjectMatched = cleanSubj
+      ? teachingSlots.filter((r) => {
+          const rs = r.subject.toLowerCase();
+          return rs.includes(cleanSubj) || cleanSubj.includes(rs);
+        })
+      : [];
+    const activeSlots = subjectMatched.length > 0 ? subjectMatched : teachingSlots;
+    const jpMin = inferJpMinutes(gradeLevel, phase);
+    const totalMins = activeSlots.reduce(
+      (acc, slot) => acc + Math.max(20, parseMinutes(slot.endTime) - parseMinutes(slot.startTime)),
+      0,
+    );
+    const totalJp = Math.max(1, Math.round(totalMins / jpMin));
+    const slotText = activeSlots
+      .map((s) => `${s.day} ${s.startTime}–${s.endTime} (${s.gradeLevel})`)
+      .join(', ');
+
+    return {
+      slots: activeSlots,
+      totalJp,
+      jpMin,
+      slotText,
+      suggestedAlokasi: `${totalJp} JP/minggu (${activeSlots.length}x pertemuan · @ ${jpMin} menit: ${activeSlots.map((s) => `${s.day} ${s.startTime}–${s.endTime}`).join(', ')})`,
+      matchedBySubject: subjectMatched.length > 0,
+    };
+  }, [weeklyRoster, teacherId, subject, gradeLevel, phase]);
 
   useEffect(() => {
     if (!open) return;
@@ -86,6 +144,12 @@ export function TaskBuilderModal({
     setSemester(school.semesterDefault);
     setFormError('');
   }, [open, initialTeacherId, lockedTeacherId]);
+
+  useEffect(() => {
+    if (open && syncWithRoster && rosterSummary) {
+      setAlokasiWaktu(rosterSummary.suggestedAlokasi);
+    }
+  }, [open, syncWithRoster, rosterSummary]);
 
   if (!open) return null;
 
@@ -109,9 +173,22 @@ export function TaskBuilderModal({
     setSelectedComponents(ids);
   };
 
-  const handleSubmit = (runNow: boolean) => {
+  const applyCurriculumTemplate = (tpl: CurriculumTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    setSubject(tpl.subject);
+    setPhase(tpl.phase);
+    setGradeLevel(tpl.gradeLevel);
+    setTopic(tpl.topic);
+    setTitle(`Perangkat Ajar ${tpl.subject} — ${tpl.topic}`);
+    setAlokasiWaktu(tpl.alokasiWaktu);
+    setModelPembelajaran(tpl.modelPembelajaran);
+    setSelectedComponents(tpl.recommendedComponents);
+    setFormError('');
+  };
+
+  const handleSubmit = (mode: 'queued' | 'ai' | 'template') => {
     if (!topic.trim()) {
-      setFormError('Isi Topik / Materi Pokok terlebih dahulu.');
+      setFormError('Isi Topik / Materi Pokok terlebih dahulu atau pilih dari Pustaka Template.');
       return;
     }
     if (selectedComponents.length === 0) {
@@ -120,6 +197,14 @@ export function TaskBuilderModal({
     }
     const cleanTitle =
       title.trim() || `Perangkat Ajar ${subject} — ${topic.trim()}`;
+
+    const rosterContext =
+      syncWithRoster && rosterSummary
+        ? `[ACUAN JADWAL ROSTER SEKOLAH]: Sesuaikan pembagian pertemuan Modul Ajar, Prota, dan Promes dengan jadwal mengajar nyata guru di roster yaitu ${rosterSummary.slotText} (${rosterSummary.totalJp} JP/minggu).`
+        : '';
+    const mergedInstructions = [extraInstructions.trim(), rosterContext]
+      .filter(Boolean)
+      .join('\n\n');
 
     onSubmit({
       teacherId,
@@ -132,12 +217,14 @@ export function TaskBuilderModal({
       alokasiWaktu: alokasiWaktu.trim(),
       modelPembelajaran,
       selectedComponents,
-      extraInstructions: extraInstructions.trim(),
-      runNow,
+      extraInstructions: mergedInstructions,
+      runNow: mode === 'ai',
+      useOfflineTemplate: mode === 'template',
     });
     setTitle('');
     setTopic('');
     setExtraInstructions('');
+    setSelectedTemplateId('');
     onClose();
   };
 
@@ -170,6 +257,81 @@ export function TaskBuilderModal({
               {formError}
             </div>
           )}
+
+          {/* Quick Template Library (0 AI Quota) */}
+          <div className="rounded-xl border border-[#cfd9d2] bg-[#f3f8f4] p-3.5 sm:p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-display text-xs sm:text-sm font-bold text-[#1e2230] flex items-center gap-1.5">
+                  <BookMarked className="h-4 w-4 text-[#385747] shrink-0" />
+                  Pustaka Template Cepat Kurikulum Merdeka (Hemat Kuota AI)
+                </p>
+                <p className="text-[11px] text-[#455a4c]">
+                  Pilih template siap pakai untuk langsung mengisi form & membuat dokumen tanpa kuota AI, atau jadikan dasar sebelum diedit manual.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTemplateLibrary((v) => !v)}
+                className="rounded-lg border border-[#385747] bg-white px-3 py-1.5 text-xs font-semibold text-[#224733] hover:bg-[#e8f3ec] whitespace-nowrap shrink-0"
+              >
+                {showTemplateLibrary ? 'Tutup Pustaka' : `Lihat ${CURRICULUM_TEMPLATES.length} Template`}
+              </button>
+            </div>
+
+            {showTemplateLibrary && (
+              <div className="mt-3 space-y-2.5 border-t border-[#d8e3db] pt-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['Semua', 'SD', 'SMP', 'SMA/SMK'] as const).map((j) => (
+                    <button
+                      key={j}
+                      type="button"
+                      onClick={() => setTemplateJenjang(j)}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
+                        templateJenjang === j
+                          ? 'border-[#385747] bg-[#385747] text-white'
+                          : 'border-[#cfc8b8] bg-white text-[#1e2230] hover:bg-[#f7f3eb]'
+                      }`}
+                    >
+                      {j}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {CURRICULUM_TEMPLATES.filter(
+                    (tpl) => templateJenjang === 'Semua' || tpl.jenjangTag === templateJenjang,
+                  ).map((tpl) => {
+                    const active = selectedTemplateId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyCurriculumTemplate(tpl)}
+                        className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-[#385747] bg-[#e3f1e8]'
+                            : 'border-[#d5ddd7] bg-white hover:bg-[#faf8f2]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-[#385747]">
+                          <span>
+                            {tpl.jenjangTag} · {tpl.subject}
+                          </span>
+                          <span>{tpl.gradeLevel}</span>
+                        </div>
+                        <p className="mt-0.5 text-xs font-bold text-[#1e2230] line-clamp-1">
+                          {tpl.title}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#5c554b] line-clamp-2">
+                          {tpl.summary}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Teacher & Lesson Details */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -303,6 +465,38 @@ export function TaskBuilderModal({
                 ))}
               </select>
             </div>
+
+            {/* Roster Weekly Timetable Connection Box */}
+            <div className="sm:col-span-2 rounded-xl border border-[#cfd9d2] bg-[#f4f8f5] px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-[#1e2230]">
+                  <CalendarClock className="h-4 w-4 text-[#385747] shrink-0" />
+                  <span>Koneksi Jadwal Pelajaran (Roster) ke Modul Ajar &amp; Promes</span>
+                </div>
+                {rosterSummary && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#224733] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncWithRoster}
+                      onChange={(e) => setSyncWithRoster(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#385747]"
+                    />
+                    Sinkronkan otomatis ke Alokasi Waktu
+                  </label>
+                )}
+              </div>
+              {rosterSummary ? (
+                <p className="mt-1 text-[11px] text-[#3d4d43]">
+                  Jadwal aktif di Roster: <strong>{rosterSummary.slotText}</strong> · Total{' '}
+                  <strong>{rosterSummary.totalJp} JP/minggu</strong> ({rosterSummary.slots.length}x
+                  pertemuan). Hari &amp; JP ini otomatis dipakai sebagai acuan Modul Ajar dan Promes.
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-[#5c554b]">
+                  Belum ada slot mengajar untuk guru ini di menu Roster &amp; Bel Sekolah — Anda dapat mengisi Alokasi Waktu secara manual atau menambahkannya di Roster terlebih dahulu.
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Checklist of 9 Selectable Components */}
@@ -403,18 +597,26 @@ export function TaskBuilderModal({
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#e5dfd2] bg-[#f7f3eb] px-4 py-3 sm:px-6 sm:py-4">
           <button
             type="button"
-            onClick={() => handleSubmit(false)}
-            className="rounded-lg border border-[#cfc8b8] bg-white px-4 py-2.5 text-xs font-semibold text-[#1e2230] hover:bg-[#f4efe4]"
+            onClick={() => handleSubmit('queued')}
+            className="rounded-lg border border-[#cfc8b8] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#1e2230] hover:bg-[#f4efe4] whitespace-nowrap"
           >
             Simpan ke Antrean
           </button>
           <button
             type="button"
-            onClick={() => handleSubmit(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#e8634a] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#d25139]"
+            onClick={() => handleSubmit('template')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#385747] bg-[#e8f3ec] px-3.5 py-2.5 text-xs font-semibold text-[#224733] hover:bg-[#d8ebdf] whitespace-nowrap"
+          >
+            <BookMarked className="h-3.5 w-3.5" />
+            Buat dari Template (0 Kuota)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSubmit('ai')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#e8634a] px-4 sm:px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#d25139] whitespace-nowrap"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Tugaskan & Kerjakan Sekarang
+            Susun Lengkap dengan AI
           </button>
         </div>
       </div>

@@ -8,13 +8,17 @@ import {
   DEFAULT_TEACHERS,
   INITIAL_TASKS,
 } from './src/data/defaultSchool';
+import { DEFAULT_WEEKLY_ROSTER } from './src/data/defaultRoster';
 import type {
   CampusItem,
+  ExamPackage,
+  ExamQuestionItem,
   SchoolIdentity,
   SchoolInstance,
   TeacherProfile,
   TeacherScheduleSlot,
   TeacherTask,
+  WeeklyRosterEntry,
 } from './src/types/school';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,6 +27,8 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '.data');
 const SCHOOL_STORE_PATH = path.resolve(DATA_DIR, 'school-state.json');
 
+export type AiModelMode = 'auto' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
+
 export interface PersistedSchoolState {
   schools: SchoolInstance[];
   schoolIdentities: Record<string, SchoolIdentity>;
@@ -30,6 +36,10 @@ export interface PersistedSchoolState {
   campusItems: CampusItem[];
   teachers: TeacherProfile[];
   tasks: TeacherTask[];
+  weeklyRoster?: WeeklyRosterEntry[];
+  examQuestions?: ExamQuestionItem[];
+  examPackages?: ExamPackage[];
+  aiModelMode?: AiModelMode;
   updatedAt: string;
 }
 
@@ -56,6 +66,10 @@ export function getDefaultSchoolState(): PersistedSchoolState {
       ...tk,
       generatedSections: { ...tk.generatedSections },
     })),
+    weeklyRoster: DEFAULT_WEEKLY_ROSTER.map((r) => ({ ...r })),
+    examQuestions: [],
+    examPackages: [],
+    aiModelMode: 'auto',
     updatedAt: new Date().toISOString(),
   };
 }
@@ -217,6 +231,16 @@ export function readSchoolState(): { configured: boolean; state: PersistedSchool
         campusItems: Array.isArray(parsed.campusItems) ? parsed.campusItems : defaults.campusItems,
         teachers: Array.isArray(parsed.teachers) ? parsed.teachers : defaults.teachers,
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : defaults.tasks,
+        weeklyRoster: Array.isArray(parsed.weeklyRoster)
+          ? parsed.weeklyRoster
+          : defaults.weeklyRoster,
+        examQuestions: Array.isArray(parsed.examQuestions) ? parsed.examQuestions : [],
+        examPackages: Array.isArray(parsed.examPackages) ? parsed.examPackages : [],
+        aiModelMode:
+          parsed.aiModelMode === 'gemini-4-hydrogen' ||
+          parsed.aiModelMode === 'gemini-3.5-flash-lite'
+            ? parsed.aiModelMode
+            : 'auto',
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
       },
     };

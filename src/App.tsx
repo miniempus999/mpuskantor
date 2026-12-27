@@ -1,19 +1,30 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
+  Bell,
+  BellOff,
   BookOpen,
+  BookOpenCheck,
   Building2,
+  CalendarDays,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
   Clock,
+  Compass,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
+  FastForward,
   FileText,
   FolderOpen,
+  IdCard,
   Layers,
   Lock,
+  LogIn,
+  LogOut,
+  MapPin,
   Moon,
   Move,
   Pause,
@@ -42,6 +53,8 @@ import {
   INITIAL_LOGS,
   INITIAL_TASKS,
 } from './data/defaultSchool';
+import { DEFAULT_WEEKLY_ROSTER, SCHOOL_DAYS } from './data/defaultRoster';
+import { createOfflineTemplateTask } from './data/curriculumTemplates';
 import {
   ActivityLogEntry,
   AuthSessionUser,
@@ -50,16 +63,21 @@ import {
   CampusItem,
   DOC_COMPONENTS,
   DocComponentId,
+  ExamPackage,
+  ExamQuestionItem,
+  SchoolDay,
   SchoolIdentity,
   SchoolInstance,
   TeacherProfile,
   TeacherTask,
   TimeOfDayMode,
+  WeeklyRosterEntry,
 } from './types/school';
 import {
   SchoolOffice3D,
   SchoolOffice3DHandle,
   SimulationCommand,
+  TourStateInfo,
 } from './components/SchoolOffice3D';
 import { SchoolIdentityModal } from './components/SchoolIdentityModal';
 import { FloorPlanEditorModal } from './components/FloorPlanEditorModal';
@@ -77,6 +95,12 @@ import {
   AuthServerStatus,
 } from './components/AccountLoginModal';
 import { TeacherReviewModal } from './components/TeacherReviewModal';
+import { DuplicateTaskModal } from './components/DuplicateTaskModal';
+import { RosterBellModal } from './components/RosterBellModal';
+import { QuestionBankModal } from './components/QuestionBankModal';
+import { ComplianceDashboardModal } from './components/ComplianceDashboardModal';
+import { EmployeeFilesModal } from './components/EmployeeFilesModal';
+import { DistrictMapModal } from './components/DistrictMapModal';
 import {
   deleteCloudTaskDoc,
   isQuotaExceededError,
@@ -89,6 +113,13 @@ import {
   signOutCloudGoogle,
 } from './services/cloudSync';
 import { exportSchoolBackupJson, parseSchoolBackupFile } from './utils/backupJson';
+import {
+  BELL_LABELS,
+  playSchoolBell,
+  SchoolBellKind,
+  unlockSchoolBellAudio,
+} from './utils/schoolBell';
+import { extractQuestionsFromTasks } from './utils/questionExtractor';
 
 const STORAGE_KEYS = {
   school: 'sekolah_ai_identity_v1',
@@ -96,15 +127,30 @@ const STORAGE_KEYS = {
   schools: 'sekolah_ai_schools_v1',
   activeSchoolId: 'sekolah_ai_active_school_v1',
   campus: 'sekolah_ai_campus_v5',
+  campusBySchool: 'sekolah_ai_campus_by_school_v1',
   teachers: 'sekolah_ai_teachers_v6',
   tasks: 'sekolah_ai_tasks_v1',
+  weeklyRoster: 'sekolah_ai_roster_v1',
+  activeDay: 'sekolah_ai_active_day_v1',
+  bellEnabled: 'sekolah_ai_bell_v1',
+  examQuestions: 'sekolah_ai_qbank_v1',
+  examPackages: 'sekolah_ai_exampkg_v1',
 };
 
+function getDefaultSchoolDay(): SchoolDay {
+  const dow = new Date().getDay();
+  if (dow >= 1 && dow <= 6) {
+    return SCHOOL_DAYS[dow - 1];
+  }
+  return 'Senin';
+}
+
 const GUEST_SESSION: ActiveSession = {
-  authenticated: false,
-  role: 'guest',
-  displayName: 'Pengunjung',
-  roleLabel: 'Belum Masuk',
+  authenticated: true,
+  role: 'superadmin',
+  schoolId: DEFAULT_SCHOOL_INSTANCES[0].id,
+  displayName: 'Pengelola Sekolah',
+  roleLabel: 'Mode Tanpa Login',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -186,8 +232,12 @@ export default function App() {
   const [loginPromptNotice, setLoginPromptNotice] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [campusItems, setCampusItems] = useState<CampusItem[]>(() => {
-    const loaded = loadJson(STORAGE_KEYS.campus, DEFAULT_CAMPUS_ITEMS);
-    const migrated = loaded.map((item) => {
+    const actId = loadJson(STORAGE_KEYS.activeSchoolId, DEFAULT_SCHOOL_INSTANCES[0].id);
+    const savedMap = loadJson<Record<string, CampusItem[]>>(STORAGE_KEYS.campusBySchool, {});
+    const rawForActive = Array.isArray(savedMap[actId]) && savedMap[actId].length > 0
+      ? savedMap[actId]
+      : loadJson(STORAGE_KEYS.campus, DEFAULT_CAMPUS_ITEMS);
+    const migrated = rawForActive.map((item) => {
       if (item.id === 'b-gerbang' && item.width <= 7.2) {
         return { ...item, width: 9.4, depth: Math.max(item.depth, 2.4) };
       }
@@ -210,17 +260,64 @@ export default function App() {
         if (def) migrated.push(def);
       }
     }
+    // One-time showcase seed for water & garden decorations when migrating legacy layouts
+    if (!savedMap[actId]) {
+      for (const decorId of ['b-air-mancur', 'b-gorong-1', 'b-gazebo-1', 'b-pergola-1'] as const) {
+        const def = DEFAULT_CAMPUS_ITEMS.find((d) => d.id === decorId);
+        if (def && !migrated.some((c) => c.id === decorId || c.kind === def.kind)) {
+          migrated.push(def);
+        }
+      }
+    }
     return migrated;
   });
+  const [campusBySchool, setCampusBySchool] = useState<Record<string, CampusItem[]>>(() => {
+    const savedMap = loadJson<Record<string, CampusItem[]>>(STORAGE_KEYS.campusBySchool, {});
+    return savedMap && typeof savedMap === 'object' ? savedMap : {};
+  });
+  const [visitingSchoolId, setVisitingSchoolId] = useState<string | null>(null);
   const [teachers, setTeachers] = useState<TeacherProfile[]>(() => {
     const loaded = loadJson<Array<TeacherProfile & { passwordHash?: unknown }>>(
       STORAGE_KEYS.teachers,
       DEFAULT_TEACHERS,
     );
-    return loaded.map(({ passwordHash: _removed, ...rest }) => rest);
+    const cleaned = loaded.map(({ passwordHash: _removed, ...rest }) => rest);
+    const hasPenjaga = cleaned.some(
+      (t) =>
+        t.uniformStyle === 'penjaga' ||
+        /penjaga|kebersihan|tukang\s*kebun|pesuruh|caraka/i.test(t.role || ''),
+    );
+    if (!hasPenjaga) {
+      const defPenjaga = DEFAULT_TEACHERS.find((t) => t.id === 'penjaga-1');
+      if (defPenjaga) cleaned.push(defPenjaga);
+    }
+    return cleaned;
   });
   const [tasks, setTasks] = useState<TeacherTask[]>(() =>
     loadJson(STORAGE_KEYS.tasks, INITIAL_TASKS),
+  );
+  const [weeklyRoster, setWeeklyRoster] = useState<WeeklyRosterEntry[]>(() =>
+    loadJson(STORAGE_KEYS.weeklyRoster, DEFAULT_WEEKLY_ROSTER),
+  );
+  const [activeDay, setActiveDay] = useState<SchoolDay>(() =>
+    loadJson(STORAGE_KEYS.activeDay, getDefaultSchoolDay()),
+  );
+  const [bellEnabled, setBellEnabled] = useState<boolean>(() =>
+    loadJson(STORAGE_KEYS.bellEnabled, true),
+  );
+  const [bellNotice, setBellNotice] = useState<{
+    time: string;
+    label: string;
+    kind: SchoolBellKind;
+  } | null>(null);
+  const [examQuestions, setExamQuestions] = useState<ExamQuestionItem[]>(() => {
+    const saved = loadJson<ExamQuestionItem[]>(STORAGE_KEYS.examQuestions, []);
+    if (saved.length > 0) return saved;
+    const savedTasks = loadJson<TeacherTask[]>(STORAGE_KEYS.tasks, INITIAL_TASKS);
+    return extractQuestionsFromTasks(savedTasks, []);
+  });
+  const [examPackages, setExamPackages] = useState<ExamPackage[]>(() =>
+    loadJson(STORAGE_KEYS.examPackages, []),
   );
   const [logs, setLogs] = useState<ActivityLogEntry[]>(INITIAL_LOGS);
   const serverConfiguredRef = useRef(false);
@@ -259,11 +356,14 @@ export default function App() {
   });
   const [showTimePopover, setShowTimePopover] = useState(false);
 
-  // Modals
+  // Modals & Interactive Tours
   const [showKopModal, setShowKopModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showUniformModal, setShowUniformModal] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [showDenahModal, setShowDenahModal] = useState(false);
   const [showPaletteModal, setShowPaletteModal] = useState(false);
   const [showArchiveModal, setShowArchiveModal] = useState(false);
@@ -272,16 +372,29 @@ export default function App() {
   const [taskBuilderOpen, setTaskBuilderOpen] = useState(false);
   const [taskBuilderTeacherId, setTaskBuilderTeacherId] = useState<string | null>(null);
   const [viewerTaskId, setViewerTaskId] = useState<string | null>(null);
+  const [duplicateSourceTask, setDuplicateSourceTask] = useState<TeacherTask | null>(null);
+  const [showRosterModal, setShowRosterModal] = useState(false);
+  const [showQuestionBankModal, setShowQuestionBankModal] = useState(false);
+  const [showComplianceModal, setShowComplianceModal] = useState(false);
+  const [showEmployeeFilesModal, setShowEmployeeFilesModal] = useState(false);
+  const [showDistrictMapModal, setShowDistrictMapModal] = useState(false);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [tourState, setTourState] = useState<TourStateInfo>({
+    active: false,
+    label: '',
+    index: 0,
+    total: 0,
+  });
 
   const officeRef = useRef<SchoolOffice3DHandle | null>(null);
 
   // Update clock automatically based on selected mode
   useEffect(() => {
     const presetMap: Record<Exclude<TimeOfDayMode, 'realtime' | 'cycle'>, number> = {
-      pagi: 7.5,
+      pagi: 7.4,
       siang: 12.0,
       sore: 17.35,
-      malam: 20.5,
+      malam: 20.6,
     };
 
     if (timeMode !== 'realtime' && timeMode !== 'cycle') {
@@ -322,10 +435,20 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.campus, JSON.stringify(campusItems));
+      setCampusBySchool((prev) => {
+        if (prev[activeSchoolId] === campusItems) return prev;
+        const next = { ...prev, [activeSchoolId]: campusItems };
+        try {
+          localStorage.setItem(STORAGE_KEYS.campusBySchool, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
     } catch {
       // ignore
     }
-  }, [campusItems]);
+  }, [campusItems, activeSchoolId]);
 
   useEffect(() => {
     try {
@@ -367,6 +490,46 @@ export default function App() {
     }
   }, [activeSchoolId]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.weeklyRoster, JSON.stringify(weeklyRoster));
+    } catch {
+      // ignore
+    }
+  }, [weeklyRoster]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.activeDay, JSON.stringify(activeDay));
+    } catch {
+      // ignore
+    }
+  }, [activeDay]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.bellEnabled, JSON.stringify(bellEnabled));
+    } catch {
+      // ignore
+    }
+  }, [bellEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.examQuestions, JSON.stringify(examQuestions));
+    } catch {
+      // ignore
+    }
+  }, [examQuestions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.examPackages, JSON.stringify(examPackages));
+    } catch {
+      // ignore
+    }
+  }, [examPackages]);
+
   const applyServerState = (srv: {
     schools: SchoolInstance[];
     schoolIdentities: Record<string, SchoolIdentity>;
@@ -374,6 +537,9 @@ export default function App() {
     campusItems: CampusItem[];
     teachers: TeacherProfile[];
     tasks: TeacherTask[];
+    weeklyRoster?: WeeklyRosterEntry[];
+    examQuestions?: ExamQuestionItem[];
+    examPackages?: ExamPackage[];
   }) => {
     setSchools(srv.schools);
     setSchoolIdentities(srv.schoolIdentities);
@@ -385,8 +551,34 @@ export default function App() {
       setSchool(srv.schoolIdentities[nextActiveId]);
     }
     setCampusItems(srv.campusItems);
-    setTeachers(srv.teachers);
+    setCampusBySchool((prev) => ({ ...prev, [nextActiveId]: srv.campusItems }));
+    const nextTeachers = [...srv.teachers];
+    if (
+      nextTeachers.length > 0 &&
+      !nextTeachers.some(
+        (t) =>
+          t.uniformStyle === 'penjaga' ||
+          /penjaga|kebersihan|tukang\s*kebun|pesuruh|caraka/i.test(t.role || ''),
+      )
+    ) {
+      const defPenjaga = DEFAULT_TEACHERS.find((t) => t.id === 'penjaga-1');
+      if (defPenjaga) nextTeachers.push(defPenjaga);
+    }
+    setTeachers(nextTeachers);
     setTasks(srv.tasks);
+    if (Array.isArray(srv.weeklyRoster) && srv.weeklyRoster.length > 0) {
+      setWeeklyRoster(srv.weeklyRoster);
+    }
+    if (Array.isArray(srv.examQuestions)) {
+      setExamQuestions(
+        srv.examQuestions.length > 0
+          ? srv.examQuestions
+          : extractQuestionsFromTasks(srv.tasks, []),
+      );
+    }
+    if (Array.isArray(srv.examPackages)) {
+      setExamPackages(srv.examPackages);
+    }
     serverConfiguredRef.current = true;
   };
 
@@ -498,6 +690,30 @@ export default function App() {
     scheduleCloudWorkspaceSync(activeSchoolId, campusItems, nextTeachers);
   };
 
+  const rosterSaveTimerRef = useRef<number | null>(null);
+  const scheduleRosterSync = (nextRoster: WeeklyRosterEntry[]) => {
+    if (!authTokenRef.current) return;
+    if (rosterSaveTimerRef.current) window.clearTimeout(rosterSaveTimerRef.current);
+    rosterSaveTimerRef.current = window.setTimeout(() => {
+      void syncServerJson('/api/school-state/roster', 'PUT', { weeklyRoster: nextRoster });
+    }, 450);
+  };
+
+  const qbankSaveTimerRef = useRef<number | null>(null);
+  const scheduleQuestionBankSync = (
+    nextQuestions: ExamQuestionItem[],
+    nextPackages: ExamPackage[],
+  ) => {
+    if (!authTokenRef.current) return;
+    if (qbankSaveTimerRef.current) window.clearTimeout(qbankSaveTimerRef.current);
+    qbankSaveTimerRef.current = window.setTimeout(() => {
+      void syncServerJson('/api/school-state/question-bank', 'PUT', {
+        examQuestions: nextQuestions,
+        examPackages: nextPackages,
+      });
+    }, 450);
+  };
+
   const syncTaskToServer = (taskObj: TeacherTask) => {
     if (authTokenRef.current) {
       void syncServerJson(`/api/school-state/tasks/${encodeURIComponent(taskObj.id)}`, 'PUT', {
@@ -530,6 +746,57 @@ export default function App() {
     }
   };
 
+  const handleLogout = () => {
+    setAuthToken(null);
+    setSession(GUEST_SESSION);
+    setLayoutMode(false);
+    setShowAdminModal(false);
+    setShowKopModal(false);
+    setShowDenahModal(false);
+    setShowUniformModal(false);
+    setShowPaletteModal(false);
+    setTaskBuilderOpen(false);
+    setShowAccountMenu(false);
+    appendLog(undefined, 'Keluar dari akun.');
+  };
+
+  useEffect(() => {
+    if (!showAccountMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setShowAccountMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAccountMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showAccountMenu]);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest('[data-more-menu]')) {
+        setShowMoreMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMoreMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showMoreMenu]);
+
   useEffect(() => {
     try {
       localStorage.removeItem('sekolah_ai_session_v1');
@@ -550,6 +817,9 @@ export default function App() {
             campusItems: CampusItem[];
             teachers: TeacherProfile[];
             tasks: TeacherTask[];
+            weeklyRoster?: WeeklyRosterEntry[];
+            examQuestions?: ExamQuestionItem[];
+            examPackages?: ExamPackage[];
           };
         };
         if (data.configured && data.state) {
@@ -597,6 +867,12 @@ export default function App() {
     });
 
     return () => unsubscribeCloudAuth();
+  }, []);
+
+  useEffect(() => {
+    const handleGmpQuota = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleGmpQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleGmpQuota);
   }, []);
 
   const appendLog = (teacher: TeacherProfile | undefined, message: string) => {
@@ -661,6 +937,9 @@ export default function App() {
           teacher: {
             name: teacher?.name || 'Guru Pengampu',
             nip: teacher?.nip || '',
+            pangkat: teacher?.pangkat,
+            golongan: teacher?.golongan,
+            employmentStatus: teacher?.employmentStatus,
             role: teacher?.role || 'Guru',
             subject: taskToRun.subject,
           },
@@ -788,6 +1067,37 @@ export default function App() {
   const handleCreateTask = (payload: NewTaskPayload) => {
     const assignedTeacherId =
       session.role === 'guru' && session.teacherId ? session.teacherId : payload.teacherId;
+    const teacher = teachers.find((t) => t.id === assignedTeacherId);
+
+    if (payload.useOfflineTemplate) {
+      const offlineTask = createOfflineTemplateTask({
+        teacherId: assignedTeacherId,
+        title: payload.title,
+        subject: payload.subject,
+        phase: payload.phase,
+        gradeLevel: payload.gradeLevel,
+        semester: payload.semester,
+        topic: payload.topic,
+        alokasiWaktu: payload.alokasiWaktu,
+        modelPembelajaran: payload.modelPembelajaran,
+        selectedComponents: payload.selectedComponents,
+        extraInstructions: payload.extraInstructions,
+        school: syncedSchoolIdentity,
+        teacher,
+      });
+      setTasks((prev) => [offlineTask, ...prev]);
+      syncTaskToServer(offlineTask);
+      const newQs = extractQuestionsFromTasks([offlineTask], examQuestions);
+      if (newQs.length > 0) {
+        const mergedQs = [...newQs, ...examQuestions];
+        setExamQuestions(mergedQs);
+        scheduleQuestionBankSync(mergedQs, examPackages);
+      }
+      appendLog(teacher, `Menyusun "${offlineTask.title}" dari Pustaka Template (0 kuota AI).`);
+      setViewerTaskId(offlineTask.id);
+      return;
+    }
+
     const newTask: TeacherTask = {
       id: `task-${Date.now()}`,
       teacherId: assignedTeacherId,
@@ -809,12 +1119,32 @@ export default function App() {
     setTasks((prev) => [newTask, ...prev]);
     syncTaskToServer(newTask);
 
-    const teacher = teachers.find((t) => t.id === assignedTeacherId);
     if (payload.runNow) {
       void runTaskWithAI(newTask);
     } else {
       appendLog(teacher, `Menambahkan "${newTask.title}" ke antrean.`);
     }
+  };
+
+  const handleDuplicateTaskConfirm = (clonedTask: TeacherTask) => {
+    const assignedTeacherId =
+      session.role === 'guru' && session.teacherId ? session.teacherId : clonedTask.teacherId;
+    const finalTask: TeacherTask = {
+      ...clonedTask,
+      teacherId: assignedTeacherId,
+    };
+    setTasks((prev) => [finalTask, ...prev]);
+    syncTaskToServer(finalTask);
+    const addedQs = extractQuestionsFromTasks([finalTask], examQuestions);
+    if (addedQs.length > 0) {
+      const mergedQs = [...addedQs, ...examQuestions];
+      setExamQuestions(mergedQs);
+      scheduleQuestionBankSync(mergedQs, examPackages);
+    }
+    const teacher = teachers.find((t) => t.id === assignedTeacherId);
+    appendLog(teacher, `Menduplikasi "${finalTask.title}" tanpa kuota AI.`);
+    setDuplicateSourceTask(null);
+    setViewerTaskId(finalTask.id);
   };
 
   const handleStartExistingTask = (taskId: string) => {
@@ -925,17 +1255,31 @@ export default function App() {
 
   const handleDeleteTask = (taskId: string) => {
     const target = tasks.find((t) => t.id === taskId);
-    if (!target || !canManageTeacherTask(target.teacherId)) return;
+    if (!target) return;
+    if (!session.authenticated) {
+      setLoginPromptNotice('Masuk akun Superadmin, Admin Sekolah, atau Guru terkait untuk menghapus arsip.');
+      setShowLoginModal(true);
+      return;
+    }
+    if (!canManageTeacherTask(target.teacherId)) {
+      setSyncNotice('Anda hanya dapat menghapus arsip perangkat ajar milik akun Anda.');
+      return;
+    }
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
     if (viewerTaskId === taskId) setViewerTaskId(null);
     void syncServerJson(`/api/school-state/tasks/${encodeURIComponent(taskId)}`, 'DELETE');
     if (cloudUserRef.current?.uid) {
-      void deleteCloudTaskDoc(taskId).then(markCloudSyncedNow).catch(handleCloudError);
+      void deleteCloudTaskDoc(taskId, cloudUserRef.current.uid)
+        .then(markCloudSyncedNow)
+        .catch(handleCloudError);
     }
+    appendLog(undefined, `Menghapus arsip "${target.title}".`);
   };
 
   const handleUpdateCampusItemsSynced = (nextItems: CampusItem[]) => {
+    if (isReadOnlyVisit) return;
     setCampusItems(nextItems);
+    setCampusBySchool((prev) => ({ ...prev, [activeSchoolId]: nextItems }));
     scheduleCampusSync(nextItems);
   };
 
@@ -944,8 +1288,70 @@ export default function App() {
     scheduleTeachersSync(nextTeachers);
   };
 
+  const handleUpdateRosterSynced = (nextRoster: WeeklyRosterEntry[]) => {
+    setWeeklyRoster(nextRoster);
+    scheduleRosterSync(nextRoster);
+  };
+
+  const handleSyncTeachersFromRoster = (nextRoster: WeeklyRosterEntry[]) => {
+    const nextTeachers = teachers.map((t) => {
+      const ownEntries = nextRoster.filter((r) => r.teacherId === t.id && r.buildingId);
+      if (ownEntries.length === 0) return t;
+      const mapped = ownEntries.map((r) => ({
+        id: `rs-${r.id}`,
+        day: r.day,
+        startTime: r.startTime,
+        endTime: r.endTime,
+        activity: `${r.subject} (${r.gradeLevel})`,
+        buildingId: r.buildingId,
+      }));
+      return { ...t, schedules: mapped };
+    });
+    handleUpdateTeachersSynced(nextTeachers);
+  };
+
+  const handleRefreshQuestionsFromArchive = () => {
+    const added = extractQuestionsFromTasks(tasks, examQuestions);
+    if (added.length > 0) {
+      const merged = [...added, ...examQuestions];
+      setExamQuestions(merged);
+      scheduleQuestionBankSync(merged, examPackages);
+      appendLog(undefined, `Mengekstrak ${added.length} butir soal dari arsip perangkat ajar.`);
+    }
+    return added.length;
+  };
+
+  const handleAddQuestions = (items: ExamQuestionItem[]) => {
+    if (items.length === 0) return;
+    const merged = [...items, ...examQuestions];
+    setExamQuestions(merged);
+    scheduleQuestionBankSync(merged, examPackages);
+    appendLog(undefined, `Menambahkan ${items.length} soal ke Bank Soal Sekolah.`);
+  };
+
+  const handleDeleteQuestion = (id: string) => {
+    const nextQs = examQuestions.filter((q) => q.id !== id);
+    const nextPkgs = examPackages.map((p) => ({
+      ...p,
+      questionIds: p.questionIds.filter((qId) => qId !== id),
+    }));
+    setExamQuestions(nextQs);
+    setExamPackages(nextPkgs);
+    scheduleQuestionBankSync(nextQs, nextPkgs);
+  };
+
+  const handleSaveExamPackage = (pkg: ExamPackage) => {
+    const exists = examPackages.some((p) => p.id === pkg.id);
+    const nextPkgs = exists
+      ? examPackages.map((p) => (p.id === pkg.id ? pkg : p))
+      : [pkg, ...examPackages];
+    setExamPackages(nextPkgs);
+    scheduleQuestionBankSync(examQuestions, nextPkgs);
+    appendLog(undefined, `Menyimpan paket ujian "${pkg.title}" (${pkg.questionIds.length} soal).`);
+  };
+
   const handleAddCampusItem = (entry: CampusCatalogEntry, customLabel?: string) => {
-    if (!isAdminOrSuperadmin) return;
+    if (!canEditActiveCampus) return;
     const countSame = campusItems.filter((c) => c.kind === entry.kind).length;
     const autoLabel =
       customLabel ||
@@ -976,7 +1382,7 @@ export default function App() {
   };
 
   const handleMoveCampusItem = (itemId: string, x: number, z: number) => {
-    if (!isAdminOrSuperadmin) return;
+    if (!canEditActiveCampus) return;
     setCampusItems((prev) => {
       const next = prev.map((item) => (item.id === itemId ? { ...item, x, z } : item));
       scheduleCampusSync(next);
@@ -986,6 +1392,16 @@ export default function App() {
 
   const isAdminOrSuperadmin =
     session.authenticated && (session.role === 'superadmin' || session.role === 'admin');
+  const homeSchoolId =
+    session.authenticated && session.schoolId
+      ? session.schoolId
+      : schools[0]?.id || 'school-1';
+  const isReadOnlyVisit = Boolean(
+    visitingSchoolId &&
+      visitingSchoolId === activeSchoolId &&
+      activeSchoolId !== homeSchoolId,
+  );
+  const canEditActiveCampus = isAdminOrSuperadmin && !isReadOnlyVisit;
   const isReviewer =
     session.authenticated &&
     (session.role === 'superadmin' || session.role === 'admin' || session.role === 'kepsek');
@@ -1007,11 +1423,6 @@ export default function App() {
   };
 
   const openTaskModalWithFocus = (teacherId: string | null) => {
-    if (!authToken) {
-      setLoginPromptNotice('Masuk akun terlebih dahulu untuk menyusun perangkat ajar dengan AI.');
-      setShowLoginModal(true);
-      return;
-    }
     const effectiveTeacherId =
       session.role === 'guru' ? (session.teacherId ?? teacherId) : teacherId;
     setTaskBuilderTeacherId(effectiveTeacherId);
@@ -1214,6 +1625,9 @@ export default function App() {
       campusItems,
       teachers,
       tasks,
+      weeklyRoster,
+      examQuestions,
+      examPackages,
     });
     appendLog(undefined, 'Mengunduh file cadangan data sekolah (.json).');
   };
@@ -1227,6 +1641,9 @@ export default function App() {
       campusItems: parsed.campusItems,
       teachers: parsed.teachers,
       tasks: parsed.tasks,
+      weeklyRoster: parsed.weeklyRoster,
+      examQuestions: parsed.examQuestions,
+      examPackages: parsed.examPackages,
     };
 
     if (authTokenRef.current) {
@@ -1259,7 +1676,31 @@ export default function App() {
     }
   };
 
+  const cloneDefaultCampus = (): CampusItem[] =>
+    DEFAULT_CAMPUS_ITEMS.map((item) => ({ ...item }));
+
   const handleSelectSchool = (nextId: string) => {
+    if (nextId === activeSchoolId) return;
+    // Save current school's layout before switching to another school's unique layout
+    const updatedMap = { ...campusBySchool, [activeSchoolId]: campusItems };
+    const nextLayout =
+      Array.isArray(updatedMap[nextId]) && updatedMap[nextId].length > 0
+        ? updatedMap[nextId]
+        : cloneDefaultCampus();
+    updatedMap[nextId] = nextLayout;
+    setCampusBySchool(updatedMap);
+    try {
+      localStorage.setItem(STORAGE_KEYS.campusBySchool, JSON.stringify(updatedMap));
+    } catch {
+      // ignore
+    }
+    setCampusItems(nextLayout);
+    setSelectedCampusItemId(null);
+    setSelectedTeacherId(null);
+    if (nextId === homeSchoolId) {
+      setVisitingSchoolId(null);
+    }
+
     setActiveSchoolId(nextId);
     const target = schools.find((s) => s.id === nextId);
     if (target) {
@@ -1288,12 +1729,22 @@ export default function App() {
     }
   };
 
+  const handleExitVisit = () => {
+    setVisitingSchoolId(null);
+    handleSelectSchool(homeSchoolId);
+    setLayoutMode(false);
+    window.setTimeout(() => {
+      officeRef.current?.resetView();
+    }, 80);
+  };
+
   const handleAddSchool = (created: SchoolInstance) => {
     const nextSchools = [...schools, created];
     const nextIdentity: SchoolIdentity = {
       ...DEFAULT_SCHOOL_IDENTITY,
       namaSekolah: created.namaSekolah,
       npsn: created.npsn,
+      ...(created.alamat ? { alamat: created.alamat } : {}),
       logoDinasUrl: created.logoDinasUrl,
       logoTutWuriUrl: created.logoTutWuriUrl,
       logoSekolahUrl: created.logoSekolahUrl,
@@ -1302,6 +1753,20 @@ export default function App() {
       logoPreset: created.logoSekolahUrl ? 'custom' : 'tutwuri',
     };
     const nextIdentities = { ...schoolIdentities, [created.id]: nextIdentity };
+    const starterCampus = cloneDefaultCampus();
+    const nextCampusMap = {
+      ...campusBySchool,
+      [activeSchoolId]: campusItems,
+      [created.id]: starterCampus,
+    };
+    setCampusBySchool(nextCampusMap);
+    try {
+      localStorage.setItem(STORAGE_KEYS.campusBySchool, JSON.stringify(nextCampusMap));
+    } catch {
+      // ignore
+    }
+    setCampusItems(starterCampus);
+    setVisitingSchoolId(null);
     setSchools(nextSchools);
     setActiveSchoolId(created.id);
     setSchoolIdentities(nextIdentities);
@@ -1317,6 +1782,7 @@ export default function App() {
     if (
       patch.namaSekolah !== undefined ||
       patch.npsn !== undefined ||
+      patch.alamat !== undefined ||
       'logoDinasUrl' in patch ||
       'logoTutWuriUrl' in patch ||
       'logoSekolahUrl' in patch ||
@@ -1326,6 +1792,7 @@ export default function App() {
       const updated = { ...base };
       if (patch.namaSekolah) updated.namaSekolah = patch.namaSekolah;
       if (patch.npsn) updated.npsn = patch.npsn;
+      if (patch.alamat) updated.alamat = patch.alamat;
       if ('logoDinasUrl' in patch) updated.logoDinasUrl = patch.logoDinasUrl;
       if ('logoTutWuriUrl' in patch) updated.logoTutWuriUrl = patch.logoTutWuriUrl;
       if ('googleDriveFolderUrl' in patch) {
@@ -1409,8 +1876,125 @@ export default function App() {
 
   const period = getPeriodMeta(clockHour);
 
+  // Automatic School Bell Engine (triggers chimes when simulation clock crosses schedule boundaries)
+  const lastBellMinRef = useRef<number | null>(null);
+  const lastBellKeyRef = useRef<string>('');
+  const bellToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const curH = ((clockHour % 24) + 24) % 24;
+    const curMin = Math.floor(curH * 60);
+    const prevMin = lastBellMinRef.current;
+    lastBellMinRef.current = curMin;
+    if (prevMin === null || paused) return;
+
+    const deltaMin =
+      curMin >= prevMin
+        ? curMin - prevMin
+        : prevMin > 1420 && curMin < 20
+          ? 1440 - prevMin + curMin
+          : -1;
+    if (deltaMin <= 0 || deltaMin > 10) return;
+
+    const toMin = (hhmm: string | undefined, fallback: number) => {
+      if (!hhmm) return fallback;
+      const [h, m] = hhmm.split(':').map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : fallback;
+    };
+
+    const events: Array<{ min: number; kind: SchoolBellKind; label: string }> = [
+      {
+        min: toMin(activeSchool.workStart, 7 * 60),
+        kind: 'masuk',
+        label: `Bel Masuk Sekolah (${activeSchool.workStart || '07:00'})`,
+      },
+      {
+        min: toMin(activeSchool.workEnd, 15 * 60 + 30),
+        kind: 'pulang',
+        label: `Bel Pulang Sekolah (${activeSchool.workEnd || '15:30'})`,
+      },
+    ];
+
+    const seenSlotMins = new Set<string>();
+    for (const slot of weeklyRoster) {
+      if (slot.day !== activeDay) continue;
+      const sm = toMin(slot.startTime, -1);
+      if (sm < 0) continue;
+      const kind: SchoolBellKind =
+        slot.activityType === 'upacara'
+          ? 'upacara'
+          : slot.activityType === 'istirahat'
+            ? 'istirahat'
+            : slot.activityType === 'pulang'
+              ? 'pulang'
+              : 'ganti_jam';
+      const sig = `${sm}:${kind}`;
+      if (seenSlotMins.has(sig)) continue;
+      seenSlotMins.add(sig);
+      const label =
+        kind === 'upacara'
+          ? `Bel Upacara (${slot.startTime})`
+          : kind === 'istirahat'
+            ? `Bel ${slot.subject} (${slot.startTime})`
+            : kind === 'pulang'
+              ? `Bel Pulang (${slot.startTime})`
+              : `Bel ${slot.subject} · ${slot.gradeLevel} (${slot.startTime})`;
+      events.push({ min: sm, kind, label });
+    }
+
+    const crossed = events.find((ev) => {
+      if (curMin >= prevMin) {
+        return ev.min > prevMin && ev.min <= curMin;
+      }
+      return ev.min > prevMin || ev.min <= curMin;
+    });
+    if (!crossed) return;
+
+    const dedupKey = `${activeDay}:${crossed.min}:${crossed.kind}`;
+    if (lastBellKeyRef.current === dedupKey) return;
+    lastBellKeyRef.current = dedupKey;
+
+    if (bellEnabled) {
+      void playSchoolBell(crossed.kind);
+    }
+    setBellNotice({
+      time: formatClockHour(crossed.min / 60),
+      label: crossed.label,
+      kind: crossed.kind,
+    });
+    if (bellToastTimerRef.current) window.clearTimeout(bellToastTimerRef.current);
+    bellToastTimerRef.current = window.setTimeout(() => setBellNotice(null), 5500);
+    appendLog(undefined, `${BELL_LABELS[crossed.kind]}: ${crossed.label}`);
+  }, [clockHour, activeDay, paused, bellEnabled, weeklyRoster, activeSchool.workStart, activeSchool.workEnd]);
+
+  const handleOpenQuestionBank = () => {
+    if (examQuestions.length === 0) {
+      const added = extractQuestionsFromTasks(tasks, []);
+      if (added.length > 0) {
+        setExamQuestions(added);
+      }
+    }
+    setShowQuestionBankModal(true);
+  };
+
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#daf0f7] text-[#1e2230] print:h-auto print:w-auto print:overflow-visible print:bg-white">
+      {gmpQuotaExceeded && (
+        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center fixed top-0 left-0 right-0 z-[60] shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {/* Fullscreen 3D School Campus Viewport */}
       <main className="h-full w-full no-print">
         <SchoolOffice3D
@@ -1421,10 +2005,12 @@ export default function App() {
           tasks={tasks}
           selectedTeacherId={selectedTeacherId}
           selectedCampusItemId={selectedCampusItemId}
-          layoutMode={layoutMode && isAdminOrSuperadmin}
+          layoutMode={layoutMode && canEditActiveCampus}
           transparentRoofs={transparentRoofs}
           hideLabels={hideLabels}
           clockHour={clockHour}
+          activeDay={activeDay}
+          weeklyRoster={weeklyRoster}
           cameraMode={cameraMode}
           paused={paused}
           simCommand={simCommand}
@@ -1451,131 +2037,176 @@ export default function App() {
           onOpenTask={(taskId) => setViewerTaskId(taskId)}
           onOpenTeacherTaskModal={(teacherId) => openTaskModalWithFocus(teacherId)}
           onExitFollow={() => setCameraMode('free')}
+          onTourStateChange={setTourState}
         />
       </main>
 
       {/* Top 3-Zone Navigation Bar */}
-      <header className="no-print fixed left-2.5 right-2.5 sm:left-4 sm:right-4 top-2.5 sm:top-3 z-30 flex items-center justify-between gap-2 sm:gap-4 rounded-xl border border-[#cfc8b8] bg-[#fffcf5] px-3 sm:px-5 py-2 sm:py-2.5 shadow-sm">
+      <header className="no-print fixed left-3 right-3 sm:left-4 sm:right-4 top-2.5 sm:top-3 z-30 flex items-center justify-between gap-3 xl:gap-6 rounded-2xl border border-[#d6cfc0] bg-[#fffcf5] px-4 sm:px-5 xl:px-6 py-2 shadow-sm">
         {/* Zone 1: Single-line brand wordmark */}
-        <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-[#1e2230] whitespace-nowrap shrink-0">
-          Ruang Guru AI
+        <span className="font-display text-sm sm:text-base xl:text-lg font-bold tracking-tight text-[#1e2230] whitespace-nowrap shrink-0">
+          Sekolah 3D
         </span>
 
-        {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden xl:flex items-center gap-3 text-xs xl:text-sm font-medium text-[#5c554b]">
-          {isAdminOrSuperadmin && (
-            <button
-              type="button"
-              onClick={() => setShowKopModal(true)}
-              className="hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-            >
-              Kop & Identitas
-            </button>
-          )}
+        {/* Zone 2: Focused navigation for Denah 3D & Peta Kecamatan (duplicate Bank Soal/Modul/Arsip hidden) */}
+        <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1.5 text-xs xl:text-[13px] font-medium text-[#524b42] min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowDistrictMapModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs xl:text-[13px] font-semibold text-[#224733] hover:bg-[#eaf3ed] transition-colors whitespace-nowrap shrink-0"
+          >
+            <MapPin className="h-3.5 w-3.5 text-[#e8634a]" />
+            <span>Peta Kecamatan</span>
+          </button>
           <button
             type="button"
             onClick={openAdminPanel}
-            className="hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            className="rounded-lg px-2.5 py-1.5 hover:bg-[#f4efe4] hover:text-[#1e2230] transition-colors whitespace-nowrap shrink-0"
           >
             Kelola Sekolah
           </button>
-          {isAdminOrSuperadmin && (
+          <button
+            type="button"
+            onClick={() => {
+              void unlockSchoolBellAudio();
+              setShowRosterModal(true);
+            }}
+            className="rounded-lg px-2.5 py-1.5 hover:bg-[#f4efe4] hover:text-[#1e2230] transition-colors whitespace-nowrap shrink-0"
+          >
+            Roster &amp; Bel
+          </button>
+          {canEditActiveCampus && (
             <button
               type="button"
-              onClick={() => setShowUniformModal(true)}
-              className="hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setShowDenahModal(true)}
+              className="rounded-lg px-2.5 py-1.5 hover:bg-[#f4efe4] hover:text-[#1e2230] transition-colors whitespace-nowrap shrink-0"
             >
-              Pakaian Guru
+              Editor Denah
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setReviewTeacherId(selectedTeacherId);
-              setShowReviewModal(true);
-            }}
-            className="hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 tabular-nums"
-          >
-            Review Guru ({reviewCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowArchiveModal(true)}
-            className="hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 tabular-nums"
-          >
-            Arsip Modul ({tasks.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowLogDrawer((v) => !v)}
-            className={`hover:text-[#1e2230] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 ${
-              showLogDrawer ? 'text-[#1e2230] font-semibold underline' : ''
-            }`}
-          >
-            Aktivitas ({activeCount > 0 ? `${activeCount} aktif` : `${reviewCount} review`})
-          </button>
+
+          <div className="relative" data-more-menu>
+            <button
+              type="button"
+              aria-expanded={showMoreMenu}
+              aria-haspopup="menu"
+              onClick={() => {
+                setShowAccountMenu(false);
+                setShowTimePopover(false);
+                setShowMoreMenu((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs xl:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                showMoreMenu
+                  ? 'bg-[#ede5d4] text-[#1e2230]'
+                  : 'text-[#1e2230] hover:bg-[#f4efe4]'
+              }`}
+            >
+              <span>Lainnya</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${showMoreMenu ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {showMoreMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 top-[calc(100%+10px)] z-40 w-60 rounded-xl border border-[#cfc8b8] bg-[#fffcf5] p-2 shadow-lg space-y-1"
+              >
+                <p className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold text-[#7a7266]">
+                  Kampus &amp; Aktivitas
+                </p>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    setShowLogDrawer((v) => !v);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:bg-[#f3efe6] ${
+                    showLogDrawer ? 'bg-[#eef5f0] text-[#224733] font-semibold' : 'text-[#1e2230]'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5 text-[#385747]" />
+                  <span>Log Aktivitas</span>
+                </button>
+
+                {canEditActiveCampus && (
+                  <>
+                    <div className="my-1 border-t border-[#e5dfd2]" />
+                    <p className="px-2.5 pt-0.5 text-[10px] font-semibold text-[#7a7266]">
+                      Sekolah &amp; Tata Letak
+                    </p>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        setShowUniformModal(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6]"
+                    >
+                      <Shirt className="h-3.5 w-3.5 text-[#5c554b]" />
+                      <span>Seragam &amp; Pakaian</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        setShowPaletteModal(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold text-[#385747] hover:bg-[#eef5f0]"
+                    >
+                      <Building2 className="h-3.5 w-3.5" />
+                      <span>Tambah Bangunan</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        setShowDenahModal(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6]"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-[#5c554b]" />
+                      <span>Editor Denah</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </nav>
 
-        {/* Zone 3: Account Switcher, Clock / Sky Selector + Primary CTA */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setLoginPromptNotice(null);
-              setShowLoginModal(true);
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold whitespace-nowrap ${
-              session.authenticated && (session.role === 'superadmin' || session.role === 'admin')
-                ? 'border-[#385747] bg-[#e8f3ec] text-[#224733]'
-                : session.authenticated
-                  ? 'border-[#cfc8b8] bg-[#f7f3eb] text-[#1e2230] hover:bg-[#efe8da]'
-                  : 'border-[#e3c794] bg-[#fef7e6] text-[#7c4d0f] hover:bg-[#f9eccd]'
-            }`}
-            title="Masuk atau ganti akun Superadmin, Admin Sekolah, dan Guru"
-          >
-            {session.authenticated ? (
-              session.role === 'superadmin' || session.role === 'admin' ? (
-                <ShieldCheck className="h-3.5 w-3.5" />
-              ) : (
-                <UserCheck className="h-3.5 w-3.5" />
-              )
-            ) : (
-              <Lock className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">
-              {!session.authenticated
-                ? authStatus.loaded && !authStatus.superadminConfigured
-                  ? 'Setup Superadmin'
-                  : 'Masuk Akun'
-                : session.role === 'superadmin'
-                  ? 'Superadmin'
-                  : session.role === 'admin'
-                    ? 'Admin Sekolah'
-                    : session.displayName.split(',')[0].slice(0, 14)}
-            </span>
-          </button>
-
+        {/* Zone 3: Clock / Sky Selector (login removed — delegates to main web app) */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div className="relative">
             <button
               type="button"
-              onClick={() => setShowTimePopover((v) => !v)}
-              title="Atur Jam & Preset Suasana (Pagi, Siang, Sore, Malam)"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#cfc8b8] bg-[#f7f3eb] px-2.5 sm:px-3 py-2 text-xs font-semibold text-[#1e2230] hover:bg-[#efe8da] whitespace-nowrap tabular-nums"
+              onClick={() => {
+                void unlockSchoolBellAudio();
+                setShowAccountMenu(false);
+                setShowMoreMenu(false);
+                setShowTimePopover((v) => !v);
+              }}
+              title="Atur Jam, Hari Roster, Bel & Suasana Langit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#f4efe4] px-2.5 py-1.5 text-xs font-semibold text-[#1e2230] hover:bg-[#ebe3d3] transition-colors whitespace-nowrap tabular-nums"
             >
               {period.label === 'Pagi' && <Sunrise className="h-3.5 w-3.5 text-[#d97706]" />}
               {period.label === 'Siang' && <Sun className="h-3.5 w-3.5 text-[#ca8a04]" />}
               {period.label === 'Sore' && <Sunset className="h-3.5 w-3.5 text-[#ea580c]" />}
               {period.label === 'Malam' && <Moon className="h-3.5 w-3.5 text-[#334155]" />}
               <span className="font-mono">{formatClockHour(clockHour)}</span>
-              <span className="hidden sm:inline text-[#5c554b]">· {period.label}</span>
+              <span className="hidden sm:inline text-[#5c554b]">· {activeDay.slice(0, 3)}</span>
             </button>
 
             {showTimePopover && (
-              <div className="absolute right-0 top-[calc(100%+8px)] z-40 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#cfc8b8] bg-[#fffcf5] p-3 shadow-lg">
+              <div className="absolute right-0 top-[calc(100%+10px)] z-40 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#cfc8b8] bg-[#fffcf5] p-3 shadow-lg">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-bold text-[#1e2230] flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5 text-[#385747]" />
-                    Jam & Suasana Langit
+                    Jam, Hari & Suasana Langit
                   </span>
                   <button
                     type="button"
@@ -1613,6 +2244,44 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                <div className="mt-2.5 rounded-lg border border-[#e5dfd2] bg-white p-2">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-[#1e2230]">
+                      Hari Simulasi Roster
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void unlockSchoolBellAudio();
+                        setBellEnabled((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        bellEnabled
+                          ? 'border-[#385747] bg-[#e8f3ec] text-[#224733]'
+                          : 'border-[#cfc8b8] bg-[#f7f3eb] text-[#5c554b]'
+                      }`}
+                    >
+                      {bellEnabled ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+                      {bellEnabled ? 'Bel Aktif' : 'Bel Bisu'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-6 gap-1">
+                    {SCHOOL_DAYS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setActiveDay(d)}
+                        className={`rounded border py-1 text-[10px] font-semibold ${
+                          activeDay === d
+                            ? 'border-[#385747] bg-[#385747] text-white'
+                            : 'border-[#dfd8ca] bg-[#f7f3eb] text-[#1e2230] hover:bg-[#efe8da]'
+                        }`}
+                      >
+                        {d.slice(0, 3)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="mt-2.5 rounded-lg border border-[#e5dfd2] bg-[#f7f3eb] p-2 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-[#1e2230]">
@@ -1649,96 +2318,145 @@ export default function App() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => openTaskModalWithFocus(selectedTeacherId)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#e8634a] px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-[#d25139] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Buat Perangkat Ajar</span>
-            <span className="sm:hidden">Tugas AI</span>
-          </button>
         </div>
       </header>
 
-      {/* Mobile & tablet quick actions strip */}
-      <div className="no-print fixed left-2.5 right-2.5 sm:left-4 sm:right-4 top-[56px] sm:top-[64px] z-20 flex xl:hidden items-center gap-1.5 overflow-x-auto no-scrollbar rounded-lg border border-[#cfc8b8] bg-[#fffcf5] px-2.5 py-1.5 shadow-sm">
+      {/* Compact mobile & tablet quick actions strip (< lg) */}
+      <div className="no-print fixed left-3 right-3 sm:left-4 sm:right-4 top-[58px] sm:top-[62px] z-20 flex lg:hidden items-center justify-between gap-2 rounded-xl border border-[#d6cfc0] bg-[#fffcf5] px-3 py-1.5 shadow-sm">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowDistrictMapModal(true)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-[#224733] hover:bg-[#eaf3ed] whitespace-nowrap shrink-0"
+          >
+            <MapPin className="h-3 w-3 text-[#e8634a]" />
+            <span>Peta Kecamatan</span>
+          </button>
+          <button
+            type="button"
+            onClick={openAdminPanel}
+            className="rounded-md px-2 py-1 text-xs font-medium text-[#524b42] hover:bg-[#f4efe4] hover:text-[#1e2230] whitespace-nowrap shrink-0"
+          >
+            Kelola Sekolah
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void unlockSchoolBellAudio();
+              setShowRosterModal(true);
+            }}
+            className="rounded-md px-2 py-1 text-xs font-medium text-[#524b42] hover:bg-[#f4efe4] hover:text-[#1e2230] whitespace-nowrap shrink-0"
+          >
+            Roster &amp; Bel
+          </button>
+        </div>
+
         <button
           type="button"
-          onClick={openAdminPanel}
-          className="text-xs font-semibold text-[#385747] whitespace-nowrap shrink-0 px-2 py-1"
-        >
-          Kelola Sekolah
-        </button>
-        {isAdminOrSuperadmin && (
-          <>
-            <span className="text-[#cfc8b8]">·</span>
-            <button
-              type="button"
-              onClick={() => setShowUniformModal(true)}
-              className="text-xs font-medium text-[#1e2230] whitespace-nowrap shrink-0 px-2 py-1"
-            >
-              Pakaian
-            </button>
-            <span className="text-[#cfc8b8]">·</span>
-            <button
-              type="button"
-              onClick={() => setShowKopModal(true)}
-              className="text-xs font-medium text-[#1e2230] whitespace-nowrap shrink-0 px-2 py-1"
-            >
-              Kop Sekolah
-            </button>
-            <span className="text-[#cfc8b8]">·</span>
-            <button
-              type="button"
-              onClick={() => setShowPaletteModal(true)}
-              className="text-xs font-medium text-[#385747] whitespace-nowrap shrink-0 px-2 py-1"
-            >
-              + Bangunan
-            </button>
-            <span className="text-[#cfc8b8]">·</span>
-            <button
-              type="button"
-              onClick={() => setShowDenahModal(true)}
-              className="text-xs font-medium text-[#1e2230] whitespace-nowrap shrink-0 px-2 py-1"
-            >
-              Denah
-            </button>
-          </>
-        )}
-        <span className="text-[#cfc8b8]">·</span>
-        <button
-          type="button"
+          data-more-menu
+          aria-expanded={showMoreMenu}
           onClick={() => {
-            setReviewTeacherId(selectedTeacherId);
-            setShowReviewModal(true);
+            setShowAccountMenu(false);
+            setShowTimePopover(false);
+            setShowMoreMenu((v) => !v);
           }}
-          className="text-xs font-semibold text-[#385747] whitespace-nowrap shrink-0 px-2 py-1"
+          className="inline-flex items-center gap-1 rounded-lg bg-[#f4efe4] px-2.5 py-1 text-xs font-semibold text-[#1e2230] hover:bg-[#ebe3d3] whitespace-nowrap shrink-0"
         >
-          Review ({reviewCount})
-        </button>
-        <span className="text-[#cfc8b8]">·</span>
-        <button
-          type="button"
-          onClick={() => setShowArchiveModal(true)}
-          className="text-xs font-medium text-[#1e2230] whitespace-nowrap shrink-0 px-2 py-1"
-        >
-          Arsip ({tasks.length})
-        </button>
-        <span className="text-[#cfc8b8]">·</span>
-        <button
-          type="button"
-          onClick={() => setShowLogDrawer((v) => !v)}
-          className={`text-xs whitespace-nowrap shrink-0 px-2 py-1 ${
-            showLogDrawer ? 'font-bold text-[#385747]' : 'font-medium text-[#1e2230]'
-          }`}
-        >
-          Aktivitas
+          <span>Lainnya</span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform ${showMoreMenu ? 'rotate-180' : ''}`}
+          />
         </button>
       </div>
 
+      {showMoreMenu && (
+        <div
+          data-more-menu
+          role="menu"
+          className="no-print fixed right-2.5 sm:right-4 top-[100px] sm:top-[110px] z-40 w-60 max-w-[calc(100vw-1.25rem)] rounded-xl border border-[#cfc8b8] bg-[#fffcf5] p-2 shadow-lg space-y-1 lg:hidden"
+        >
+          <p className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold text-[#7a7266]">
+            Kampus &amp; Aktivitas
+          </p>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setShowMoreMenu(false);
+              setShowLogDrawer((v) => !v);
+            }}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:bg-[#f3efe6] ${
+              showLogDrawer ? 'bg-[#eef5f0] text-[#224733] font-semibold' : 'text-[#1e2230]'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5 text-[#385747]" />
+            <span>Log Aktivitas</span>
+          </button>
+
+          {canEditActiveCampus && (
+            <>
+              <div className="my-1 border-t border-[#e5dfd2]" />
+              <p className="px-2.5 pt-0.5 text-[10px] font-semibold text-[#7a7266]">
+                Sekolah &amp; Tata Letak
+              </p>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowUniformModal(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6]"
+              >
+                <Shirt className="h-3.5 w-3.5 text-[#5c554b]" />
+                <span>Seragam &amp; Pakaian</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowPaletteModal(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold text-[#385747] hover:bg-[#eef5f0]"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                <span>Tambah Bangunan</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setShowDenahModal(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#5c554b]" />
+                <span>Editor Denah</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {bellNotice && (
+        <div className="no-print fixed left-1/2 top-[104px] lg:top-20 z-40 -translate-x-1/2 flex items-center gap-2.5 rounded-xl border border-[#385747] bg-[#fffcf5] px-4 py-2 text-xs font-semibold text-[#1e2230] shadow-md max-w-[92vw]">
+          <Bell className="h-4 w-4 text-[#e8634a] shrink-0" />
+          <span className="font-mono text-[#385747] tabular-nums">{bellNotice.time}</span>
+          <span>{bellNotice.label}</span>
+          <button
+            type="button"
+            onClick={() => setBellNotice(null)}
+            className="rounded p-0.5 text-[#5c554b] hover:bg-[#f3efe6]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {syncNotice && (
-        <div className="no-print fixed left-1/2 top-[104px] xl:top-20 z-40 -translate-x-1/2 flex items-center gap-2 rounded-xl border border-[#e0a23a] bg-[#fff5df] px-3.5 py-2 text-xs font-medium text-[#7a4d0e] shadow-md max-w-[92vw]">
+        <div className="no-print fixed left-1/2 top-[104px] lg:top-20 z-40 -translate-x-1/2 flex items-center gap-2 rounded-xl border border-[#e0a23a] bg-[#fff5df] px-3.5 py-2 text-xs font-medium text-[#7a4d0e] shadow-md max-w-[92vw]">
           <span>{syncNotice}</span>
           <button
             type="button"
@@ -1751,8 +2469,8 @@ export default function App() {
       )}
 
       {/* Drag & Drop Selected Building Action Bar */}
-      {layoutMode && isAdminOrSuperadmin && (
-        <div className="no-print fixed left-1/2 top-[104px] xl:top-20 z-30 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-xl border border-[#e8634a] bg-[#fffcf5] px-3 sm:px-4 py-2 shadow-md max-w-[95vw]">
+      {layoutMode && canEditActiveCampus && (
+        <div className="no-print fixed left-1/2 top-[104px] lg:top-20 z-30 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-xl border border-[#e8634a] bg-[#fffcf5] px-3 sm:px-4 py-2 shadow-md max-w-[95vw]">
           <span className="text-xs font-bold text-[#e8634a] whitespace-nowrap">
             Mode Tata Letak:
           </span>
@@ -2019,7 +2737,7 @@ export default function App() {
 
       {/* Camera Follow / Eyes Mode Quick Exit Banner */}
       {cameraMode !== 'free' && selectedTeacher && !layoutMode && (
-        <div className="no-print fixed left-1/2 top-[104px] xl:top-20 z-30 -translate-x-1/2 flex items-center gap-2.5 sm:gap-3 rounded-xl border border-[#1f2433] bg-[#fffcf5]/95 px-3 sm:px-4 py-2 shadow-md max-w-[calc(100vw-1.5rem)]">
+        <div className="no-print fixed left-1/2 top-[104px] lg:top-20 z-30 -translate-x-1/2 flex items-center gap-2.5 sm:gap-3 rounded-xl border border-[#1f2433] bg-[#fffcf5]/95 px-3 sm:px-4 py-2 shadow-md max-w-[calc(100vw-1.5rem)]">
           <span className="text-xs font-semibold text-[#1e2230] truncate max-w-[160px] sm:max-w-none">
             {cameraMode === 'eyes' ? 'Sudut Mata:' : 'Mengikuti:'} {selectedTeacher.name}
           </span>
@@ -2033,9 +2751,54 @@ export default function App() {
         </div>
       )}
 
+      {/* 3D Campus Guided Tour Banner */}
+      {tourState.active && !layoutMode && (
+        <div className="no-print fixed left-1/2 top-[104px] lg:top-20 z-30 -translate-x-1/2 flex items-center gap-2.5 sm:gap-3 rounded-xl border border-[#385747] bg-[#fffcf5]/95 px-3 sm:px-4 py-2 shadow-md max-w-[calc(100vw-1.5rem)]">
+          <Compass className="h-4 w-4 text-[#385747] shrink-0" />
+          <span className="font-mono text-[11px] font-semibold text-[#385747] tabular-nums">
+            {tourState.index + 1}/{tourState.total}
+          </span>
+          <span className="text-xs font-semibold text-[#1e2230] truncate max-w-[170px] sm:max-w-xs">
+            {tourState.label}
+          </span>
+          <button
+            type="button"
+            onClick={() => officeRef.current?.nextTourStop()}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#cfc8b8] bg-white px-2.5 py-1 text-xs font-semibold text-[#1e2230] hover:bg-[#f3efe6] whitespace-nowrap shrink-0"
+          >
+            <FastForward className="h-3 w-3" />
+            Berikutnya
+          </button>
+          <button
+            type="button"
+            onClick={() => officeRef.current?.stopCampusTour()}
+            className="rounded-lg bg-[#1f2433] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#2c3346] whitespace-nowrap shrink-0"
+          >
+            Selesai
+          </button>
+        </div>
+      )}
+
+      {/* Read-Only Visit Banner when exploring another school's 3D campus */}
+      {isReadOnlyVisit && (
+        <div className="no-print fixed left-1/2 top-[68px] sm:top-[72px] z-30 -translate-x-1/2 flex items-center gap-2.5 rounded-full border border-[#c9b78a] bg-[#fffaf0] px-3.5 py-1.5 text-xs shadow-md max-w-[calc(100vw-1.5rem)]">
+          <Eye className="h-3.5 w-3.5 text-[#8a611e] shrink-0" />
+          <span className="font-semibold text-[#1e2230] truncate">
+            Mode Kunjungan · {activeSchool.namaSekolah} (Lihat Saja)
+          </span>
+          <button
+            type="button"
+            onClick={handleExitVisit}
+            className="rounded-full bg-[#385747] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2c4438] whitespace-nowrap shrink-0"
+          >
+            Kembali ke Sekolah Saya
+          </button>
+        </div>
+      )}
+
       {/* Activity Log Drawer */}
       {showLogDrawer && (
-        <aside className="no-print fixed left-2.5 right-2.5 top-[104px] xl:left-4 xl:right-auto xl:top-20 xl:w-80 z-30 max-h-[55dvh] xl:max-h-[60vh] flex flex-col overflow-hidden rounded-xl border border-[#cfc8b8] bg-[#fffcf5] shadow-md">
+        <aside className="no-print fixed left-2.5 right-2.5 top-[104px] lg:left-4 lg:right-auto lg:top-20 lg:w-80 z-30 max-h-[55dvh] lg:max-h-[60vh] flex flex-col overflow-hidden rounded-xl border border-[#cfc8b8] bg-[#fffcf5] shadow-md">
           <div className="flex items-center justify-between border-b border-[#e5dfd2] px-4 py-3">
             <div>
               <h3 className="font-display text-sm font-bold text-[#1e2230]">
@@ -2098,8 +2861,8 @@ export default function App() {
 
         {!dockCollapsed && (
           <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-[#cfc8b8] bg-[#fffcf5] px-2.5 sm:px-3 py-2 shadow-md max-w-[calc(100vw-1rem)] max-h-[38dvh] overflow-y-auto sm:max-h-none sm:overflow-visible">
-            {/* Campus Layout Builder Controls (Admin / Superadmin only) */}
-            {isAdminOrSuperadmin && (
+            {/* Campus Layout Builder Controls (Owner Admin / Superadmin only) */}
+            {canEditActiveCampus && (
               <>
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <button
@@ -2218,28 +2981,59 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-center gap-1" role="group" aria-label="Preset Suasana Langit">
               {(
                 [
-                  { id: 'pagi', label: 'Pagi', icon: <Sunrise className="h-3 w-3" /> },
-                  { id: 'siang', label: 'Siang', icon: <Sun className="h-3 w-3" /> },
-                  { id: 'sore', label: 'Sore', icon: <Sunset className="h-3 w-3" /> },
-                  { id: 'malam', label: 'Malam', icon: <Moon className="h-3 w-3" /> },
+                  {
+                    id: 'pagi',
+                    label: 'Pagi',
+                    icon: <Sunrise className="h-3 w-3" />,
+                    activeCls: 'border-[#f59e0b]/45 bg-[#fef3c7] text-[#92400e]',
+                  },
+                  {
+                    id: 'siang',
+                    label: 'Siang',
+                    icon: <Sun className="h-3 w-3" />,
+                    activeCls: 'border-[#385747] bg-[#385747] text-white',
+                  },
+                  {
+                    id: 'sore',
+                    label: 'Sore',
+                    icon: <Sunset className="h-3 w-3" />,
+                    activeCls: 'border-[#f97316]/45 bg-[#ffedd5] text-[#9a3412]',
+                  },
+                  {
+                    id: 'malam',
+                    label: 'Malam',
+                    icon: <Moon className="h-3 w-3" />,
+                    activeCls: 'border-[#1e293b] bg-[#1e293b] text-white',
+                  },
                 ] as const
-              ).map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => setTimeMode(preset.id)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    timeMode === preset.id
-                      ? preset.id === 'malam'
-                        ? 'border-[#1e293b] bg-[#1e293b] text-white'
-                        : 'border-[#385747] bg-[#385747] text-white'
-                      : 'border-[#cfc8b8] bg-white text-[#1e2230] hover:bg-[#f3efe6]'
-                  }`}
-                >
-                  {preset.icon}
-                  {preset.label}
-                </button>
-              ))}
+              ).map((preset) => {
+                const currentPeriod =
+                  timeMode === 'pagi' || timeMode === 'siang' || timeMode === 'sore' || timeMode === 'malam'
+                    ? timeMode
+                    : clockHour >= 5 && clockHour < 11
+                      ? 'pagi'
+                      : clockHour >= 11 && clockHour < 15.5
+                        ? 'siang'
+                        : clockHour >= 15.5 && clockHour < 18.5
+                          ? 'sore'
+                          : 'malam';
+                const isSelected = currentPeriod === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setTimeMode(preset.id)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                      isSelected
+                        ? preset.activeCls
+                        : 'border-[#cfc8b8] bg-white text-[#1e2230] hover:bg-[#f3efe6]'
+                    }`}
+                  >
+                    {preset.icon}
+                    {preset.label}
+                  </button>
+                );
+              })}
               {!isSchoolWorkHours && (
                 <button
                   type="button"
@@ -2323,6 +3117,54 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setLayoutMode(false);
+                  setAutoCutaway(false);
+                  setManualRoofOverride('auto');
+                  if (tourState.active) {
+                    officeRef.current?.stopCampusTour();
+                  } else {
+                    officeRef.current?.startCampusTour();
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                  tourState.active
+                    ? 'border-[#385747] bg-[#385747] text-white'
+                    : 'border-[#cfc8b8] bg-white text-[#1e2230] hover:bg-[#f3efe6]'
+                }`}
+              >
+                <Compass className="h-3.5 w-3.5" />
+                {tourState.active ? 'Stop Tur' : 'Tur 3D'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void unlockSchoolBellAudio();
+                  setShowRosterModal(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#cfc8b8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6] whitespace-nowrap"
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                Roster
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenQuestionBank}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#cfc8b8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6] whitespace-nowrap"
+              >
+                <BookOpenCheck className="h-3.5 w-3.5" />
+                Soal
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowComplianceModal(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#cfc8b8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1e2230] hover:bg-[#f3efe6] whitespace-nowrap"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Rekap
+              </button>
+              <button
+                type="button"
                 onClick={() => officeRef.current?.zoomIn()}
                 aria-label="Perbesar kamera"
                 className="rounded-lg border border-[#cfc8b8] bg-white p-1.5 text-[#1e2230] hover:bg-[#f3efe6]"
@@ -2357,7 +3199,7 @@ export default function App() {
               >
                 Reset
               </button>
-              {isAdminOrSuperadmin && (
+              {canEditActiveCampus && (
                 <>
                   <button
                     type="button"
@@ -2469,6 +3311,7 @@ export default function App() {
         onAddSchool={handleAddSchool}
         onUpdateSchool={handleUpdateSchool}
         onUpdateTeachers={handleUpdateTeachersSynced}
+        onOpenEmployeeFiles={() => setShowEmployeeFilesModal(true)}
       />
 
       <UniformSettingsModal
@@ -2480,7 +3323,7 @@ export default function App() {
       />
 
       <AccountLoginModal
-        open={showLoginModal}
+        open={false}
         session={session}
         authStatus={authStatus}
         promptNotice={loginPromptNotice}
@@ -2497,43 +3340,8 @@ export default function App() {
             roleLabel: user.roleLabel,
           });
           setLoginPromptNotice(null);
-          if (!serverConfiguredRef.current && (user.role === 'superadmin' || user.role === 'admin')) {
-            void syncServerJson(
-              '/api/school-state/bootstrap',
-              'PUT',
-              {
-                schools,
-                schoolIdentities: { ...schoolIdentities, [activeSchool.id]: syncedSchoolIdentity },
-                activeSchoolId: activeSchool.id,
-                campusItems,
-                teachers,
-                tasks,
-              },
-              token,
-            );
-          }
-          if (user.schoolId && schools.some((s) => s.id === user.schoolId)) {
-            handleSelectSchool(user.schoolId);
-          }
-          if (user.teacherId) {
-            setSelectedTeacherId(user.teacherId);
-            const t = teachers.find((g) => g.id === user.teacherId);
-            if (t) officeRef.current?.focusBuilding(t.buildingId);
-          }
-          appendLog(undefined, `Masuk sebagai ${user.displayName} (${user.roleLabel}).`);
         }}
-        onLogout={() => {
-          setAuthToken(null);
-          setSession(GUEST_SESSION);
-          setLayoutMode(false);
-          setShowAdminModal(false);
-          setShowKopModal(false);
-          setShowDenahModal(false);
-          setShowUniformModal(false);
-          setShowPaletteModal(false);
-          setTaskBuilderOpen(false);
-          appendLog(undefined, 'Keluar dari akun.');
-        }}
+        onLogout={handleLogout}
         onRefreshStatus={refreshAuthStatus}
         onClose={() => {
           setShowLoginModal(false);
@@ -2542,13 +3350,13 @@ export default function App() {
       />
 
       <CampusPaletteModal
-        open={showPaletteModal && isAdminOrSuperadmin}
+        open={showPaletteModal && canEditActiveCampus}
         onClose={() => setShowPaletteModal(false)}
         onAddItem={handleAddCampusItem}
       />
 
       <FloorPlanEditorModal
-        open={showDenahModal && isAdminOrSuperadmin}
+        open={showDenahModal && canEditActiveCampus}
         campusItems={campusItems}
         teachers={visibleTeachers}
         onClose={() => setShowDenahModal(false)}
@@ -2570,6 +3378,7 @@ export default function App() {
         open={taskBuilderOpen}
         teachers={visibleTeachers}
         school={syncedSchoolIdentity}
+        weeklyRoster={weeklyRoster}
         initialTeacherId={
           taskBuilderTeacherId || (session.role === 'guru' ? (session.teacherId ?? null) : null)
         }
@@ -2584,13 +3393,111 @@ export default function App() {
         teachers={visibleTeachers}
         school={syncedSchoolIdentity}
         googleDriveFolderUrl={syncedSchoolIdentity.googleDriveFolderUrl}
-        canCreateTask={Boolean(authToken)}
-        canManageTask={(t) => canManageTeacherTask(t.teacherId)}
+        canCreateTask={true}
+        canManageTask={(t) => !session.authenticated || canManageTeacherTask(t.teacherId)}
         onClose={() => setShowArchiveModal(false)}
         onCreateNew={() => openTaskModalWithFocus(selectedTeacherId)}
         onStartTask={handleStartExistingTask}
         onViewDocument={(id) => setViewerTaskId(id)}
+        onDuplicateTask={(taskItem) => setDuplicateSourceTask(taskItem)}
         onDeleteTask={handleDeleteTask}
+      />
+
+      <DuplicateTaskModal
+        open={Boolean(duplicateSourceTask)}
+        sourceTask={duplicateSourceTask}
+        teachers={visibleTeachers}
+        lockedTeacherId={session.role === 'guru' ? (session.teacherId ?? null) : null}
+        onClose={() => setDuplicateSourceTask(null)}
+        onConfirmDuplicate={handleDuplicateTaskConfirm}
+      />
+
+      <RosterBellModal
+        open={showRosterModal}
+        school={syncedSchoolIdentity}
+        teachers={visibleTeachers}
+        campusItems={campusItems}
+        roster={weeklyRoster}
+        activeDay={activeDay}
+        bellEnabled={bellEnabled}
+        canEdit={isAdminOrSuperadmin || session.role === 'kepsek'}
+        workStart={activeSchool.workStart || '07:00'}
+        workEnd={activeSchool.workEnd || '15:30'}
+        onChangeActiveDay={setActiveDay}
+        onToggleBell={setBellEnabled}
+        onUpdateRoster={handleUpdateRosterSynced}
+        onSyncTeachersSchedules={handleSyncTeachersFromRoster}
+        onClose={() => setShowRosterModal(false)}
+      />
+
+      <QuestionBankModal
+        open={showQuestionBankModal}
+        school={syncedSchoolIdentity}
+        tasks={tasks}
+        teachers={visibleTeachers}
+        questions={examQuestions}
+        packages={examPackages}
+        isAuthenticated={Boolean(authToken)}
+        authToken={authToken}
+        onRefreshFromArchive={handleRefreshQuestionsFromArchive}
+        onAddQuestions={handleAddQuestions}
+        onDeleteQuestion={handleDeleteQuestion}
+        onSavePackage={handleSaveExamPackage}
+        onRequireLogin={(msg) => {
+          setLoginPromptNotice(msg);
+          setShowLoginModal(true);
+        }}
+        onClose={() => setShowQuestionBankModal(false)}
+      />
+
+      <ComplianceDashboardModal
+        open={showComplianceModal}
+        school={syncedSchoolIdentity}
+        teachers={visibleTeachers}
+        tasks={tasks}
+        canCreateTaskForTeacher={(tId) => !session.authenticated || canManageTeacherTask(tId)}
+        onCreateTaskForTeacher={(tId) => {
+          setShowComplianceModal(false);
+          openTaskModalWithFocus(tId);
+        }}
+        onOpenReviewTeacher={(tId) => {
+          setShowComplianceModal(false);
+          setReviewTeacherId(tId);
+          setShowReviewModal(true);
+        }}
+        onOpenDocument={(taskId) => {
+          setShowComplianceModal(false);
+          setViewerTaskId(taskId);
+        }}
+        onFocusTeacher3D={(tId) => {
+          setShowComplianceModal(false);
+          setSelectedTeacherId(tId);
+          setAutoCutaway(true);
+          setManualRoofOverride('auto');
+          const t = visibleTeachers.find((g) => g.id === tId);
+          if (t) officeRef.current?.focusBuilding(t.buildingId);
+        }}
+        onClose={() => setShowComplianceModal(false)}
+      />
+
+      <EmployeeFilesModal
+        open={showEmployeeFilesModal}
+        session={session}
+        schools={schools}
+        activeSchoolId={activeSchool.id}
+        teachers={teachers}
+        canManageAllEmployees={isReviewer || !session.authenticated}
+        onSelectSchool={session.role === 'superadmin' ? handleSelectSchool : undefined}
+        onUpdateSchoolDriveConfig={(schoolId, patch) =>
+          handleUpdateSchool(schoolId, patch)
+        }
+        onUpdateTeacherProfile={(teacherId, patch) => {
+          const next = teachers.map((t) =>
+            t.id === teacherId ? { ...t, ...patch } : t,
+          );
+          handleUpdateTeachersSynced(next);
+        }}
+        onClose={() => setShowEmployeeFilesModal(false)}
       />
 
       <TeacherReviewModal
@@ -2632,6 +3539,65 @@ export default function App() {
         onApproveDone={handleApproveDone}
         onRegenerate={handleStartExistingTask}
         onSaveSection={handleSaveTaskSection}
+      />
+
+      <DistrictMapModal
+        open={showDistrictMapModal}
+        schools={schools}
+        activeSchoolId={activeSchool.id}
+        campusItems={campusItems}
+        teachers={teachers}
+        canEditMap={isReviewer || !session.authenticated}
+        clockHour={clockHour}
+        timeMode={timeMode}
+        onChangeTimeMode={setTimeMode}
+        onSelectSchool={handleSelectSchool}
+        onUpdateSchoolLocation={(schoolId, patch) => {
+          handleUpdateSchool(schoolId, patch);
+          appendLog(
+            undefined,
+            patch.dioramaSlotId
+              ? `Memperbarui posisi blok peta untuk instansi.`
+              : `Memperbarui titik lokasi peta untuk instansi.`,
+          );
+        }}
+        onSwapSchoolSlots={(schoolAId, slotAId, schoolBId, slotBId) => {
+          const nextSchools = schools.map((s) => {
+            if (s.id === schoolAId) return { ...s, dioramaSlotId: slotAId };
+            if (s.id === schoolBId) return { ...s, dioramaSlotId: slotBId };
+            return s;
+          });
+          setSchools(nextSchools);
+          syncSchoolsState(nextSchools, schoolIdentities, activeSchool.id);
+          appendLog(undefined, `Menukar posisi blok dua sekolah di peta kecamatan.`);
+        }}
+        onAddDiscoveredSchool={(newSchool) => handleAddSchool(newSchool)}
+        onUpdateCampusBuildingCoord={(buildingId, lat, lng) => {
+          const next = campusItems.map((item) =>
+            item.id === buildingId ? { ...item, lat, lng } : item,
+          );
+          handleUpdateCampusItemsSynced(next);
+          appendLog(undefined, `Memperbarui koordinat pin bangunan di peta satelit.`);
+        }}
+        onFocusBuildingIn3D={(schoolId, buildingId, teacherId) => {
+          if (schoolId && schoolId !== activeSchool.id) {
+            handleSelectSchool(schoolId);
+          }
+          if (schoolId && schoolId !== homeSchoolId) {
+            setVisitingSchoolId(schoolId);
+            setLayoutMode(false);
+          } else {
+            setVisitingSchoolId(null);
+          }
+          setAutoCutaway(true);
+          setManualRoofOverride('auto');
+          setSelectedCampusItemId(buildingId);
+          setSelectedTeacherId(teacherId || null);
+          window.setTimeout(() => {
+            officeRef.current?.focusBuilding(buildingId);
+          }, 80);
+        }}
+        onClose={() => setShowDistrictMapModal(false)}
       />
     </div>
   );

@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cloud,
   CloudOff,
+  Cpu,
   Download,
   ExternalLink,
   FolderOpen,
+  IdCard,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -58,6 +62,7 @@ interface SchoolAdminModalProps {
   onAddSchool: (school: SchoolInstance) => void;
   onUpdateSchool: (schoolId: string, patch: Partial<SchoolInstance>) => void;
   onUpdateTeachers: (next: TeacherProfile[]) => void;
+  onOpenEmployeeFiles?: () => void;
 }
 
 export function SchoolAdminModal({
@@ -85,6 +90,7 @@ export function SchoolAdminModal({
   onAddSchool,
   onUpdateSchool,
   onUpdateTeachers,
+  onOpenEmployeeFiles,
 }: SchoolAdminModalProps) {
   const isSuperadmin = session.authenticated && session.role === 'superadmin';
   const isSchoolAdmin = session.authenticated && session.role === 'admin';
@@ -126,6 +132,20 @@ export function SchoolAdminModal({
   const [hijab, setHijab] = useState(false);
   const [hasGlasses, setHasGlasses] = useState(true);
   const [buildingId, setBuildingId] = useState('b-ruang-guru');
+  const [showFullIdentity, setShowFullIdentity] = useState(false);
+  const [nip, setNip] = useState('');
+  const [nuptk, setNuptk] = useState('');
+  const [pangkat, setPangkat] = useState('');
+  const [golongan, setGolongan] = useState('');
+  const [employmentStatus, setEmploymentStatus] = useState<
+    'PNS' | 'PPPK' | 'GTY' | 'GTT / Honorer'
+  >('PNS');
+  const [education, setEducation] = useState('');
+  const [subjectAmpu, setSubjectAmpu] = useState('');
+  const [phaseAmpu, setPhaseAmpu] = useState('Fase B');
+  const [gradeAmpu, setGradeAmpu] = useState('Kelas 4 SD');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [userBusy, setUserBusy] = useState(false);
   const [userError, setUserError] = useState('');
   const [userNotice, setUserNotice] = useState('');
@@ -146,6 +166,12 @@ export function SchoolAdminModal({
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  // Superadmin-only Gemini AI Engine Mode
+  const [aiModelMode, setAiModelMode] = useState<'auto' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'>('auto');
+  const [aiConfigSaving, setAiConfigSaving] = useState(false);
+  const [aiConfigNotice, setAiConfigNotice] = useState<string | null>(null);
+  const [aiConfigError, setAiConfigError] = useState<string | null>(null);
 
   const fetchServerUsers = useCallback(async () => {
     if (!authToken || !canManageUsers) {
@@ -173,10 +199,30 @@ export function SchoolAdminModal({
     }
   }, [authToken, canManageUsers]);
 
+  const fetchSuperadminAiConfig = useCallback(async () => {
+    if (!authToken || !isSuperadmin) return;
+    try {
+      const res = await fetch('/api/ai-config', {
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        aiModelMode?: 'auto' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
+      };
+      if (res.ok && payload.aiModelMode) {
+        setAiModelMode(payload.aiModelMode);
+      }
+    } catch {
+      // keep default auto
+    }
+  }, [authToken, isSuperadmin]);
+
   useEffect(() => {
     if (!open) return;
     void fetchServerUsers();
-  }, [open, fetchServerUsers]);
+    void fetchSuperadminAiConfig();
+  }, [open, fetchServerUsers, fetchSuperadminAiConfig]);
 
   useEffect(() => {
     if (!activeSchool) return;
@@ -228,6 +274,18 @@ export function SchoolAdminModal({
     setHijab(false);
     setHasGlasses(true);
     setBuildingId(teacherBuildings[0]?.id || 'b-ruang-guru');
+    setShowFullIdentity(false);
+    setNip('');
+    setNuptk('');
+    setPangkat('');
+    setGolongan('');
+    setEmploymentStatus('PNS');
+    setEducation('');
+    setSubjectAmpu('');
+    setPhaseAmpu('Fase B');
+    setGradeAmpu('Kelas 4 SD');
+    setPhone('');
+    setEmail('');
     setUserError('');
   };
 
@@ -286,7 +344,7 @@ export function SchoolAdminModal({
     window.setTimeout(() => setEditSchoolNotice(''), 2800);
   };
 
-  const startEditUser = (u: PublicUserAccount) => {
+  const startEditUser = (u: PublicUserAccount, openIdentityPanel = false) => {
     const linkedTeacher = teachers.find((t) => t.id === u.teacherId);
     setEditingUserId(u.id);
     setAccountSchoolId(u.schoolId);
@@ -295,13 +353,40 @@ export function SchoolAdminModal({
     setPassword('');
     setTugas(u.roleLabel);
     setAccountRole(u.role);
-    setAddTo3DCampus(Boolean(linkedTeacher));
+    setAddTo3DCampus(Boolean(linkedTeacher) || u.role !== 'admin');
     if (linkedTeacher) {
       setGender(linkedTeacher.gender);
       setHijab(linkedTeacher.hijab);
       setHasGlasses(linkedTeacher.hasGlasses ?? true);
       setBuildingId(linkedTeacher.buildingId);
+      setNip(linkedTeacher.nip || '');
+      setNuptk(linkedTeacher.nuptk || '');
+      setPangkat(linkedTeacher.pangkat || '');
+      setGolongan(linkedTeacher.golongan || '');
+      setEmploymentStatus(linkedTeacher.employmentStatus || 'PNS');
+      setEducation(linkedTeacher.education || '');
+      setSubjectAmpu(linkedTeacher.subject || '');
+      setPhaseAmpu(linkedTeacher.phase || 'Fase B');
+      setGradeAmpu(linkedTeacher.gradeLevel || 'Kelas 4 SD');
+      setPhone(linkedTeacher.phone || '');
+      setEmail(linkedTeacher.email || '');
+    } else {
+      setNip('');
+      setNuptk('');
+      setPangkat('');
+      setGolongan('');
+      setEmploymentStatus('PNS');
+      setEducation('');
+      setSubjectAmpu('');
+      setPhaseAmpu('Fase B');
+      setGradeAmpu('Kelas 4 SD');
+      setPhone('');
+      setEmail('');
     }
+    setShowFullIdentity(
+      openIdentityPanel ||
+        Boolean(linkedTeacher?.nip || linkedTeacher?.pangkat || linkedTeacher?.golongan || linkedTeacher?.nuptk),
+    );
     setUserError('');
     setUserNotice('');
   };
@@ -354,16 +439,19 @@ export function SchoolAdminModal({
       let linkedTeacherId = existingUser?.teacherId;
 
       const isPjok = /pjok|olahraga/i.test(cleanTugas);
+      const isPenjaga = /penjaga|kebersihan|tukang\s*kebun|pesuruh|caraka/i.test(cleanTugas);
       const derivedUniform: TeacherProfile['uniformStyle'] =
         accountRole === 'kepsek'
           ? 'kepsek'
-          : isPjok
-            ? 'pjok'
-            : gender === 'female'
-              ? hijab
-                ? 'pgri'
-                : 'korpri'
-              : 'khaki';
+          : isPenjaga
+            ? 'penjaga'
+            : isPjok
+              ? 'pjok'
+              : gender === 'female'
+                ? hijab
+                  ? 'pgri'
+                  : 'korpri'
+                : 'khaki';
       const words = cleanName
         .replace(/,.*$/, '')
         .split(/\s+/)
@@ -374,7 +462,15 @@ export function SchoolAdminModal({
           .map((w) => w[0]?.toUpperCase() || '')
           .join('') || 'GR';
 
+      const hasExtendedIdentity = Boolean(
+        nip.trim() || nuptk.trim() || pangkat.trim() || golongan.trim() || education.trim() || subjectAmpu.trim() || phone.trim() || email.trim(),
+      );
+
       if (editingUserId) {
+        if (!linkedTeacherId && (addTo3DCampus || hasExtendedIdentity)) {
+          linkedTeacherId = `guru-${Date.now()}`;
+        }
+
         const res = await fetch(`/api/users/${encodeURIComponent(editingUserId)}`, {
           method: 'PATCH',
           headers: {
@@ -400,35 +496,95 @@ export function SchoolAdminModal({
         }
 
         if (linkedTeacherId) {
-          onUpdateTeachers(
-            teachers.map((t) =>
-              t.id === linkedTeacherId
-                ? {
-                    ...t,
-                    name: cleanName,
-                    initials,
-                    username: cleanUser,
-                    role: cleanTugas,
-                    gender,
-                    hijab: gender === 'female' ? hijab : false,
-                    hasGlasses,
-                    accountRole,
-                    schoolId: targetSchoolId,
-                    buildingId,
-                    uniformStyle: derivedUniform,
-                  }
-                : t,
-            ),
-          );
+          const existsInTeachers = teachers.some((t) => t.id === linkedTeacherId);
+          if (existsInTeachers) {
+            onUpdateTeachers(
+              teachers.map((t) =>
+                t.id === linkedTeacherId
+                  ? {
+                      ...t,
+                      name: cleanName,
+                      initials,
+                      username: cleanUser,
+                      role: cleanTugas,
+                      nip: nip.trim(),
+                      nuptk: nuptk.trim() || undefined,
+                      pangkat: pangkat.trim() || undefined,
+                      golongan: golongan.trim() || undefined,
+                      employmentStatus,
+                      education: education.trim() || undefined,
+                      subject: subjectAmpu.trim() || t.subject,
+                      phase: phaseAmpu || t.phase,
+                      gradeLevel: gradeAmpu.trim() || t.gradeLevel,
+                      phone: phone.trim() || undefined,
+                      email: email.trim() || undefined,
+                      gender,
+                      hijab: gender === 'female' ? hijab : false,
+                      hasGlasses,
+                      accountRole,
+                      schoolId: targetSchoolId,
+                      buildingId,
+                      uniformStyle: derivedUniform,
+                    }
+                  : t,
+              ),
+            );
+          } else {
+            const sameRoomCount = teachers.filter((t) => t.buildingId === buildingId).length;
+            const offsetX = ((sameRoomCount % 3) - 1) * 1.5;
+            const offsetZ = sameRoomCount % 2 === 0 ? -0.7 : 1.0;
+            onUpdateTeachers([
+              ...teachers,
+              {
+                id: linkedTeacherId,
+                name: cleanName,
+                initials,
+                nip: nip.trim(),
+                nuptk: nuptk.trim() || undefined,
+                pangkat: pangkat.trim() || undefined,
+                golongan: golongan.trim() || undefined,
+                employmentStatus,
+                education: education.trim() || undefined,
+                phone: phone.trim() || undefined,
+                email: email.trim() || undefined,
+                gender,
+                hijab: gender === 'female' ? hijab : false,
+                role: cleanTugas,
+                subject:
+                  subjectAmpu.trim() ||
+                  (isPjok ? 'Pendidikan Jasmani, Olahraga & Kesehatan' : 'Pembelajaran Terpadu'),
+                phase: phaseAmpu || 'Fase B',
+                gradeLevel: gradeAmpu.trim() || 'Kelas 4 SD',
+                buildingId,
+                deskX: offsetX,
+                deskZ: offsetZ,
+                deskFacing: offsetZ < 0 ? 1 : -1,
+                outfitColor:
+                  derivedUniform === 'korpri'
+                    ? '#254c8a'
+                    : derivedUniform === 'pgri'
+                      ? '#f2efe8'
+                      : derivedUniform === 'pjok'
+                        ? '#1d385c'
+                        : '#b5986d',
+                hairColor: '#362419',
+                uniformStyle: derivedUniform,
+                hasGlasses,
+                schoolId: targetSchoolId,
+                username: cleanUser,
+                accountRole,
+              },
+            ]);
+          }
         }
 
         setServerUsers((prev) =>
           prev.map((u) => (u.id === payload.user!.id ? payload.user! : u)),
         );
-        setUserNotice(`Akun "@${payload.user.username}" berhasil diperbarui di server.`);
+        setUserNotice(`Akun & identitas "@${payload.user.username}" berhasil diperbarui di server.`);
         resetUserForm();
       } else {
-        if (addTo3DCampus) {
+        if (addTo3DCampus || hasExtendedIdentity) {
           linkedTeacherId = `guru-${Date.now()}`;
         }
 
@@ -456,7 +612,7 @@ export function SchoolAdminModal({
           throw new Error(payload.error || 'Gagal membuat akun pengguna.');
         }
 
-        if (addTo3DCampus && linkedTeacherId) {
+        if ((addTo3DCampus || hasExtendedIdentity) && linkedTeacherId) {
           const sameRoomCount = teachers.filter((t) => t.buildingId === buildingId).length;
           const offsetX = ((sameRoomCount % 3) - 1) * 1.5;
           const offsetZ = sameRoomCount % 2 === 0 ? -0.7 : 1.0;
@@ -465,13 +621,22 @@ export function SchoolAdminModal({
             id: linkedTeacherId,
             name: cleanName,
             initials,
-            nip: '',
+            nip: nip.trim(),
+            nuptk: nuptk.trim() || undefined,
+            pangkat: pangkat.trim() || undefined,
+            golongan: golongan.trim() || undefined,
+            employmentStatus,
+            education: education.trim() || undefined,
+            phone: phone.trim() || undefined,
+            email: email.trim() || undefined,
             gender,
             hijab: gender === 'female' ? hijab : false,
             role: cleanTugas,
-            subject: isPjok ? 'Pendidikan Jasmani, Olahraga & Kesehatan' : 'Pembelajaran Terpadu',
-            phase: 'Fase B',
-            gradeLevel: 'Kelas 4 SD',
+            subject:
+              subjectAmpu.trim() ||
+              (isPjok ? 'Pendidikan Jasmani, Olahraga & Kesehatan' : 'Pembelajaran Terpadu'),
+            phase: phaseAmpu || 'Fase B',
+            gradeLevel: gradeAmpu.trim() || 'Kelas 4 SD',
             buildingId,
             deskX: offsetX,
             deskZ: offsetZ,
@@ -641,6 +806,94 @@ export function SchoolAdminModal({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-6">
+          {/* Superadmin-Only Gemini AI Engine Selector */}
+          {isSuperadmin && (
+            <section className="rounded-xl border border-[#233246] bg-[#0d1420] p-4 sm:p-5 text-white shadow-sm space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <h3 className="flex items-center gap-2 text-sm sm:text-base font-bold text-white">
+                    <Cpu className="h-4 w-4 text-[#84cc16] shrink-0" />
+                    Mesin AI Gemini (Estafet &amp; Pilihan Model)
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-[#94a3b8]">
+                    Sistem otomatis berpindah ke model cadangan Google Gemini jika salah satu sedang padat dipakai banyak guru secara bersamaan.
+                  </p>
+                </div>
+                <span className="rounded border border-[#365314] bg-[#1a2e05] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#a3e635] shrink-0">
+                  Khusus Superadmin
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#94a3b8]">
+                  PILIH MESIN / MODEL AI
+                </label>
+                <select
+                  value={aiModelMode}
+                  disabled={aiConfigSaving}
+                  onChange={async (e) => {
+                    const next = e.target.value as 'auto' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
+                    setAiModelMode(next);
+                    setAiConfigNotice(null);
+                    setAiConfigError(null);
+                    if (!authToken) return;
+                    setAiConfigSaving(true);
+                    try {
+                      const res = await fetch('/api/ai-config', {
+                        method: 'PUT',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${authToken}`,
+                        },
+                        body: JSON.stringify({ aiModelMode: next }),
+                      });
+                      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+                      if (!res.ok) {
+                        throw new Error(payload.error || 'Gagal menyimpan mode AI.');
+                      }
+                      setAiConfigNotice('Mode mesin Google Gemini berhasil diperbarui di server.');
+                    } catch (err) {
+                      setAiConfigError(err instanceof Error ? err.message : 'Gagal menyimpan mode AI.');
+                    } finally {
+                      setAiConfigSaving(false);
+                    }
+                  }}
+                  className="w-full rounded-lg border-2 border-[#84cc16] bg-[#111927] px-3.5 py-2.5 text-xs sm:text-sm font-medium text-white outline-none focus:ring-2 focus:ring-[#84cc16]/40 disabled:opacity-60"
+                >
+                  <option value="auto">
+                    Otomatis Estafet Anti-Limit (Ikuti Prioritas Server Admin)
+                  </option>
+                  <optgroup label="Google Gemini — Seri Terbaru &amp; Stabil">
+                    <option value="gemini-4-hydrogen">
+                      Gemini 4 Flash (Hydrogen) — Cepat &amp; Akurat (Disarankan)
+                    </option>
+                    <option value="gemini-3.5-flash-lite">
+                      Gemini 3.5 Flash-Lite — Super Ringan &amp; Kuota Besar
+                    </option>
+                  </optgroup>
+                </select>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-lg border border-[#1e293b] bg-[#111824] px-3 py-2 text-[11px] text-[#cbd5e1]">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#84cc16]" />
+                <span>
+                  {aiModelMode === 'auto'
+                    ? 'Mode Otomatis Aktif: Server menjalankan estafet otomatis antar model Google Gemini (Hydrogen -> Flash-Lite) agar bebas antrean saat dipakai banyak guru.'
+                    : aiModelMode === 'gemini-3.5-flash-lite'
+                      ? 'Prioritas Utama Aktif: Server memprioritaskan Gemini 3.5 Flash-Lite untuk respons cepat & kuota hemat dengan estafet darurat otomatis.'
+                      : 'Prioritas Utama Aktif: Server memprioritaskan Gemini 4 Flash (Hydrogen) untuk penyusunan perangkat ajar & bank soal lengkap dengan estafet cadangan otomatis.'}
+                </span>
+              </div>
+
+              {aiConfigNotice && (
+                <p className="text-[11px] font-medium text-[#a3e635]">{aiConfigNotice}</p>
+              )}
+              {aiConfigError && (
+                <p className="text-[11px] font-medium text-[#fca5a5]">{aiConfigError}</p>
+              )}
+            </section>
+          )}
+
           {/* Section 1: INSTANSI */}
           <section className="space-y-3">
             <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#1e2230]">
@@ -845,12 +1098,13 @@ export function SchoolAdminModal({
               ) : (
                 scopedUsers.map((u) => {
                   const canEditTarget = isSuperadmin || u.role !== 'admin';
+                  const linked = teachers.find((t) => t.id === u.teacherId);
                   return (
                     <div
                       key={u.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-[#dfd8ca] bg-[#f9f7f2] px-4 py-2.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#dfd8ca] bg-[#f9f7f2] px-4 py-2.5"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-[#1e2230]">
                           {u.displayName}
                         </p>
@@ -871,12 +1125,30 @@ export function SchoolAdminModal({
                           </span>{' '}
                           · {u.roleLabel}
                         </p>
+                        {linked && (linked.nip || linked.pangkat || linked.golongan || linked.employmentStatus) && (
+                          <p className="mt-0.5 truncate text-[11px] text-[#385747]">
+                            {linked.employmentStatus ? `${linked.employmentStatus} · ` : ''}
+                            {linked.nip ? `NIP ${linked.nip}` : ''}
+                            {linked.pangkat || linked.golongan
+                              ? ` · ${[linked.pangkat, linked.golongan].filter(Boolean).join(' / ')}`
+                              : ''}
+                          </p>
+                        )}
                       </div>
                       {canEditTarget && (
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => startEditUser(u)}
+                            onClick={() => startEditUser(u, true)}
+                            title="Lengkapi NIP, NUPTK, Pangkat, Golongan & Identitas Guru"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#385747] bg-[#e8f3ec] px-2.5 py-1 text-xs font-semibold text-[#224733] hover:bg-[#d8ebdf]"
+                          >
+                            <IdCard className="h-3 w-3" />
+                            Identitas
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEditUser(u, false)}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#cfc8b8] bg-white px-2.5 py-1 text-xs font-semibold text-[#1e2230] hover:bg-[#f3efe6]"
                           >
                             <Pencil className="h-3 w-3" />
@@ -1013,6 +1285,209 @@ export function SchoolAdminModal({
                   />
                   Berkacamata
                 </label>
+              </div>
+
+              {/* Button & Panel: Identitas Kepegawaian Guru Lengkap */}
+              <div className="rounded-xl border border-[#cfd9d2] bg-[#f4f8f5] p-3 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowFullIdentity((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <span className="inline-flex items-center gap-2 text-xs font-bold text-[#1e2230]">
+                    <IdCard className="h-4 w-4 text-[#385747] shrink-0" />
+                    <span>
+                      Identitas Lengkap Guru (NIP, NUPTK, Pangkat, Golongan, Pendidikan, dll.)
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-md border border-[#385747] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#224733] shrink-0">
+                    {showFullIdentity ? (
+                      <>
+                        Tutup
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </>
+                    ) : (
+                      <>
+                        Isi / Edit Identitas
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </>
+                    )}
+                  </span>
+                </button>
+
+                {showFullIdentity && (
+                  <div className="grid grid-cols-1 gap-2.5 border-t border-[#d8e3db] pt-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        NIP
+                      </label>
+                      <input
+                        type="text"
+                        value={nip}
+                        onChange={(e) => setNip(e.target.value)}
+                        placeholder="Contoh: 19850412 201001 1 012"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs font-mono text-[#1e2230]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        NUPTK
+                      </label>
+                      <input
+                        type="text"
+                        value={nuptk}
+                        onChange={(e) => setNuptk(e.target.value)}
+                        placeholder="16 digit NUPTK (opsional)"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs font-mono text-[#1e2230]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Status Kepegawaian
+                      </label>
+                      <select
+                        value={employmentStatus}
+                        onChange={(e) =>
+                          setEmploymentStatus(
+                            e.target.value as 'PNS' | 'PPPK' | 'GTY' | 'GTT / Honorer',
+                          )
+                        }
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs text-[#1e2230]"
+                      >
+                        <option value="PNS">PNS</option>
+                        <option value="PPPK">PPPK</option>
+                        <option value="GTY">GTY (Guru Tetap Yayasan)</option>
+                        <option value="GTT / Honorer">GTT / Honorer</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Pendidikan Terakhir
+                      </label>
+                      <input
+                        type="text"
+                        value={education}
+                        onChange={(e) => setEducation(e.target.value)}
+                        placeholder="Contoh: S1 PGSD / S2 Pendidikan"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs text-[#1e2230]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Pangkat
+                      </label>
+                      <input
+                        type="text"
+                        list="pangkat-presets"
+                        value={pangkat}
+                        onChange={(e) => setPangkat(e.target.value)}
+                        placeholder="Contoh: Penata Muda Tk. I / Pembina"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs text-[#1e2230]"
+                      />
+                      <datalist id="pangkat-presets">
+                        <option value="Penata Muda" />
+                        <option value="Penata Muda Tk. I" />
+                        <option value="Penata" />
+                        <option value="Penata Tk. I" />
+                        <option value="Pembina" />
+                        <option value="Pembina Tk. I" />
+                        <option value="Pembina Utama Muda" />
+                        <option value="Ahli Pertama (PPPK)" />
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Golongan / Ruang
+                      </label>
+                      <input
+                        type="text"
+                        list="golongan-presets"
+                        value={golongan}
+                        onChange={(e) => setGolongan(e.target.value)}
+                        placeholder="Contoh: III/b, IV/a, Gol. IX"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs font-mono text-[#1e2230]"
+                      />
+                      <datalist id="golongan-presets">
+                        <option value="III/a" />
+                        <option value="III/b" />
+                        <option value="III/c" />
+                        <option value="III/d" />
+                        <option value="IV/a" />
+                        <option value="IV/b" />
+                        <option value="IV/c" />
+                        <option value="Gol. IX" />
+                        <option value="Honorer" />
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Mata Pelajaran Ampu
+                      </label>
+                      <input
+                        type="text"
+                        value={subjectAmpu}
+                        onChange={(e) => setSubjectAmpu(e.target.value)}
+                        placeholder="Contoh: Matematika / Guru Kelas IV"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs text-[#1e2230]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                          Fase Ampu
+                        </label>
+                        <select
+                          value={phaseAmpu}
+                          onChange={(e) => setPhaseAmpu(e.target.value)}
+                          className="w-full rounded-lg border border-[#cfc8b8] bg-white px-2 py-1.5 text-xs text-[#1e2230]"
+                        >
+                          <option value="Fase A">Fase A</option>
+                          <option value="Fase B">Fase B</option>
+                          <option value="Fase C">Fase C</option>
+                          <option value="Fase D">Fase D</option>
+                          <option value="Fase E">Fase E</option>
+                          <option value="Fase F">Fase F</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                          Kelas Ampu
+                        </label>
+                        <input
+                          type="text"
+                          value={gradeAmpu}
+                          onChange={(e) => setGradeAmpu(e.target.value)}
+                          placeholder="Kelas 4 SD"
+                          className="w-full rounded-lg border border-[#cfc8b8] bg-white px-2 py-1.5 text-xs text-[#1e2230]"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        No. HP / WhatsApp
+                      </label>
+                      <input
+                        type="text"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="08xxxxxxxxxx (opsional)"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs font-mono text-[#1e2230]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#3d4252] mb-1">
+                        Email Guru
+                      </label>
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="nama@sekolah.sch.id (opsional)"
+                        className="w-full rounded-lg border border-[#cfc8b8] bg-white px-3 py-1.5 text-xs text-[#1e2230]"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {userError && (
@@ -1292,6 +1767,30 @@ export function SchoolAdminModal({
                 <p className="text-xs font-medium text-[#224733]">{driveNotice}</p>
               )}
             </form>
+
+            {onOpenEmployeeFiles && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#b7dcc3] bg-[#eef7f1] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1f5733]">
+                    Bank Identitas &amp; Administrasi Karyawan ({activeSchool.namaSekolah})
+                  </p>
+                  <p className="text-[11px] text-[#385747]">
+                    Kelola folder KTP, KK, SK, Ijazah, NUPTK, dan berkas kepegawaian langsung ke Google Drive instansi ini.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenEmployeeFiles();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#385747] px-3 py-2 text-xs font-bold text-white hover:bg-[#2c4438] whitespace-nowrap"
+                >
+                  <IdCard className="h-3.5 w-3.5" />
+                  <span>Buka Bank Berkas Karyawan</span>
+                </button>
+              </div>
+            )}
           </section>
 
           <hr className="border-[#e5dfd2]" />

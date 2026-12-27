@@ -1,15 +1,114 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  User,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export const SCOPES = ['https://www.googleapis.com/auth/drive'];
+
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-ruangguruaisekol-4e929e6a-013f-4ce9-aa10-c1f3519ee8a9';
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+const tokenListeners = new Set<(user: User | null, token: string | null) => void>();
+
+function notifyTokenListeners(user: User | null, token: string | null) {
+  tokenListeners.forEach((listener) => {
+    try {
+      listener(user, token);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function initWorkspaceAuth(
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: () => void,
+): () => void {
+  const listener = (user: User | null, token: string | null) => {
+    if (user && token) {
+      onAuthSuccess?.(user, token);
+    } else if (!isSigningIn) {
+      onAuthFailure?.();
+    }
+  };
+  tokenListeners.add(listener);
+
+  const unsubscribeAuth = onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      if (cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        onAuthFailure?.();
+      }
+    } else {
+      cachedAccessToken = null;
+      onAuthFailure?.();
+    }
+  });
+
+  return () => {
+    tokenListeners.delete(listener);
+    unsubscribeAuth();
+  };
+}
+
+export async function googleWorkspaceSignIn(loginHint?: string): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  try {
+    isSigningIn = true;
+    const hint = typeof loginHint === 'string' ? loginHint.trim() : '';
+    googleProvider.setCustomParameters({
+      prompt: 'select_account',
+      ...(hint ? { login_hint: hint } : {}),
+    });
+    const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Token akses Google Drive tidak diterima. Silakan coba masuk kembali.');
+    }
+    cachedAccessToken = credential.accessToken;
+    notifyTokenListeners(result.user, cachedAccessToken);
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  cachedAccessToken = null;
+  notifyTokenListeners(auth.currentUser, null);
+}
+
+export async function logoutGoogleWorkspace(): Promise<void> {
+  cachedAccessToken = null;
+  await auth.signOut();
+  notifyTokenListeners(null, null);
+}
+
+export const FIREBASE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`;
 
 export enum OperationType {
   CREATE = 'create',

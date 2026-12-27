@@ -8,6 +8,12 @@
         "id": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
           "maxLength": 60,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
@@ -56,6 +62,10 @@
           "type": "string",
           "maxLength": 500
         },
+        "googleDriveEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
         "logoDinasUrl": {
           "type": "string",
           "maxLength": 260000
@@ -79,6 +89,29 @@
         "alamat": {
           "type": "string",
           "maxLength": 260
+        },
+        "kecamatan": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "kabupaten": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "placeId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "dioramaSlotId": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "kontak": {
           "type": "string",
@@ -199,6 +232,12 @@
       "type": "object",
       "properties": {
         "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "taskId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 80,

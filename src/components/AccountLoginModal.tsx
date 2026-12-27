@@ -203,7 +203,7 @@ export function AccountLoginModal({
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#b9d0c2] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#b91c1c] hover:bg-[#fdeee9]"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Keluar
+              Keluar (Logout)
             </button>
           </div>
         )}

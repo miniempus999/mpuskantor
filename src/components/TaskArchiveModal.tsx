@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -32,6 +33,7 @@ interface TaskArchiveModalProps {
   onCreateNew: () => void;
   onStartTask: (taskId: string) => void;
   onViewDocument: (taskId: string) => void;
+  onDuplicateTask?: (task: TeacherTask) => void;
   onDeleteTask: (taskId: string) => void;
 }
 
@@ -55,12 +57,14 @@ export function TaskArchiveModal({
   onCreateNew,
   onStartTask,
   onViewDocument,
+  onDuplicateTask,
   onDeleteTask,
 }: TaskArchiveModalProps) {
   const [teacherFilter, setTeacherFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [batchBusy, setBatchBusy] = useState<'all-pdf' | 'modul-pdf' | string | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = useMemo(
     () =>
@@ -389,15 +393,50 @@ export function TaskArchiveModal({
                         </button>
                       </>
                     )}
-                    {(!canManageTask || canManageTask(task)) && (
+                    {canCreateTask && onDuplicateTask && (
                       <button
                         type="button"
-                        onClick={() => onDeleteTask(task.id)}
-                        aria-label={`Hapus ${task.title}`}
-                        className="rounded-lg border border-[#dfd8ca] p-2 text-[#8b3a2b] hover:bg-[#fdeee9]"
+                        onClick={() => onDuplicateTask(task)}
+                        title="Duplikat & Sesuaikan untuk kelas/semester lain (0 kuota AI)"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#385747] bg-[#e8f3ec] px-2.5 py-2 text-xs font-semibold text-[#224733] hover:bg-[#d8ebdf] whitespace-nowrap"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Copy className="h-3.5 w-3.5" />
+                        Duplikat
                       </button>
+                    )}
+                    {(!canManageTask || canManageTask(task)) && (
+                      confirmDeleteId === task.id ? (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-[#e3b5ab] bg-[#fdeee9] px-2 py-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              onDeleteTask(task.id);
+                            }}
+                            className="rounded bg-[#b91c1c] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#991b1b] whitespace-nowrap"
+                          >
+                            Ya, Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded px-1.5 py-1 text-[11px] font-medium text-[#5c554b] hover:bg-white"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(task.id)}
+                          aria-label={`Hapus ${task.title}`}
+                          title="Hapus perangkat ajar dari arsip"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#e5c9c2] bg-[#fff7f5] px-2.5 py-2 text-xs font-semibold text-[#8b3a2b] hover:bg-[#fdeee9] whitespace-nowrap"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

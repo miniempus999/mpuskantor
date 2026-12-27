@@ -1,9 +1,12 @@
 import {
   CampusItem,
+  ExamPackage,
+  ExamQuestionItem,
   SchoolIdentity,
   SchoolInstance,
   TeacherProfile,
   TeacherTask,
+  WeeklyRosterEntry,
 } from '../types/school';
 
 export interface SchoolBackupBundle {
@@ -15,11 +18,14 @@ export interface SchoolBackupBundle {
   campusItems: CampusItem[];
   teachers: TeacherProfile[];
   tasks: TeacherTask[];
+  weeklyRoster?: WeeklyRosterEntry[];
+  examQuestions?: ExamQuestionItem[];
+  examPackages?: ExamPackage[];
 }
 
 export function exportSchoolBackupJson(bundle: Omit<SchoolBackupBundle, 'version' | 'exportedAt'>) {
   const payload: SchoolBackupBundle = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     ...bundle,
   };
@@ -77,5 +83,8 @@ export async function parseSchoolBackupFile(file: File): Promise<SchoolBackupBun
     campusItems: obj.campusItems,
     teachers: obj.teachers,
     tasks: obj.tasks,
+    weeklyRoster: Array.isArray(obj.weeklyRoster) ? obj.weeklyRoster : undefined,
+    examQuestions: Array.isArray(obj.examQuestions) ? obj.examQuestions : undefined,
+    examPackages: Array.isArray(obj.examPackages) ? obj.examPackages : undefined,
   };
 }

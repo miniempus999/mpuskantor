@@ -20,13 +20,15 @@ export interface TaskPdfEntry {
 }
 
 interface MdBlock {
-  type: 'heading' | 'paragraph' | 'list' | 'blockquote' | 'table' | 'hr';
+  type: 'heading' | 'paragraph' | 'list' | 'blockquote' | 'table' | 'hr' | 'image';
   level?: number;
   text?: string;
   items?: string[];
   ordered?: boolean;
   headers?: string[];
   rows?: string[][];
+  src?: string;
+  alt?: string;
 }
 
 function sanitizePdfText(raw: string): string {
@@ -132,6 +134,15 @@ function parseMarkdownBlocks(md: string): MdBlock[] {
       continue;
     }
 
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imgMatch) {
+      const alt = sanitizePdfText(imgMatch[1].trim());
+      const src = imgMatch[2].trim();
+      blocks.push({ type: 'image', alt, src });
+      i++;
+      continue;
+    }
+
     const paraLines: string[] = [sanitizePdfText(trimmed)];
     i++;
     while (
@@ -140,6 +151,7 @@ function parseMarkdownBlocks(md: string): MdBlock[] {
       !lines[i].trim().startsWith('#') &&
       !lines[i].trim().startsWith('|') &&
       !lines[i].trim().startsWith('>') &&
+      !lines[i].trim().startsWith('![') &&
       !/^[-*+]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {
@@ -150,6 +162,54 @@ function parseMarkdownBlocks(md: string): MdBlock[] {
   }
 
   return blocks;
+}
+
+async function loadDiagramPngDataUrl(src?: string): Promise<string | null> {
+  if (!src) return null;
+  if (
+    !/^(https?:\/\/|\/)/i.test(src) &&
+    !/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(src)
+  ) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!src.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 3500);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const w = 630;
+        const h = 360;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        const natW = img.naturalWidth || 420;
+        const natH = img.naturalHeight || 240;
+        const scale = Math.min(w / natW, h / natH);
+        const dw = natW * scale;
+        const dh = natH * scale;
+        ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
 }
 
 async function loadImageAsPngDataUrl(src?: string): Promise<string | null> {
@@ -330,6 +390,7 @@ function appendTaskPages(
   school: SchoolIdentity,
   dinasPng: string | null,
   sekolahPng: string | null,
+  diagramPngMap: Map<string, string>,
   pageLabels: string[],
   onlyComponents: DocComponentId[] | undefined,
   isFirstEntry: boolean,
@@ -474,7 +535,7 @@ function appendTaskPages(
         [
           'Penyusun / Guru',
           sanitizePdfText(
-            `${teacher?.name || '-'}${teacher?.nip ? ` (NIP. ${teacher.nip})` : ''}`,
+            `${teacher?.name || '-'}${teacher?.nip ? ` (NIP. ${teacher.nip})` : ''}${teacher?.pangkat || teacher?.golongan ? ` · ${[teacher?.pangkat, teacher?.golongan].filter(Boolean).join(' / ')}` : ''}`,
           ),
           'Fase / Kelas',
           sanitizePdfText(`${task.phase} / ${task.gradeLevel}`),
@@ -647,6 +708,28 @@ function appendTaskPages(
         }
         y = (doc.lastAutoTable?.finalY ?? y + 20) + 4;
       }
+
+      if (block.type === 'image' && block.src) {
+        const pngData = diagramPngMap.get(block.src);
+        if (pngData) {
+          const imgW = Math.min(92, contentWidth * 0.65);
+          const imgH = (imgW * 240) / 420;
+          ensureSpace(imgH + 10);
+          const imgX = dims.marginX + (contentWidth - imgW) / 2;
+          doc.setDrawColor(212, 205, 192);
+          doc.setLineWidth(0.25);
+          doc.rect(imgX - 1, y - 1, imgW + 2, imgH + 2);
+          doc.addImage(pngData, 'PNG', imgX, y, imgW, imgH);
+          y += imgH + 3.5;
+          if (block.alt) {
+            doc.setFont('helvetica', 'italic');
+            doc.setFontSize(8);
+            doc.setTextColor(92, 85, 75);
+            doc.text(block.alt, dims.width / 2, y, { align: 'center', maxWidth: contentWidth });
+            y += 4;
+          }
+        }
+      }
     }
   });
 
@@ -708,6 +791,14 @@ function appendTaskPages(
   doc.text(sanitizePdfText(`NIP. ${teacher?.nip || '-'}`), rightColX, nameY + 4.5, {
     align: 'center',
   });
+  if (teacher?.pangkat || teacher?.golongan) {
+    doc.text(
+      sanitizePdfText([teacher?.pangkat, teacher?.golongan].filter(Boolean).join(' / ')),
+      rightColX,
+      nameY + 8.5,
+      { align: 'center' },
+    );
+  }
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -757,6 +848,27 @@ export async function generateAllTasksPdfBlob(
   const dinasPng = loadedDinas ?? drawDefaultDinasPng();
   const sekolahPng = loadedSekolah ?? drawDefaultSekolahPng();
 
+  const diagramSources = new Set<string>();
+  for (const { task } of validEntries) {
+    const keys = (onlyComponents ?? task.selectedComponents).filter((k) =>
+      Boolean(task.generatedSections[k]),
+    );
+    for (const k of keys) {
+      const md = task.generatedSections[k] ?? '';
+      for (const m of md.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)) {
+        if (m[1]) diagramSources.add(m[1].trim());
+      }
+    }
+  }
+
+  const diagramEntries = await Promise.all(
+    Array.from(diagramSources).map(async (src) => [src, await loadDiagramPngDataUrl(src)] as const),
+  );
+  const diagramPngMap = new Map<string, string>();
+  for (const [src, png] of diagramEntries) {
+    if (png) diagramPngMap.set(src, png);
+  }
+
   const pageLabels: string[] = [`${school.namaSekolah} · ${first.task.subject}`];
 
   validEntries.forEach((entry, index) => {
@@ -766,6 +878,7 @@ export async function generateAllTasksPdfBlob(
       school,
       dinasPng,
       sekolahPng,
+      diagramPngMap,
       pageLabels,
       onlyComponents,
       index === 0,
